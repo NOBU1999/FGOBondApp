@@ -2060,11 +2060,38 @@ const App = {
       return items.filter((cm) => cm.craftId !== null && cm.craftId !== undefined && Number(cm.craftId) !== 0);
     },
     craftHitMembers(result, craftId) {
-      const team = (result && result.team) || [];
-      if (!team.some((m) => Array.isArray(m.traitHits))) return "—（旧引擎结果无此数据）";
       const target = Number(craftId);
+      const craft = this.craftById(target);
+      // 按「当前显示的这支队伍」算：切同分阵容后，原阵容的命中数据就不对了
+      const team = (this.displayedResultTeam(result) || []).filter((m) => !m.isSupport);
+      if (craft) {
+        const forms = this.servantForms || {};
+        const traitsOf = (m) => (forms[m.servantId] || {})[String(m.stage || "fourth")] || null;
+        const missing = team.filter((m) => !traitsOf(m)).map((m) => m.servantId);
+        if (team.length && !missing.length) {
+          const names = [];
+          for (const m of team) {
+            const eff = this.craftEffectOn(craft, traitsOf(m) || []);
+            if (!eff) continue;
+            const conds = eff.groups
+              .map((g) => g.map((t) => this.traitLabel(t)).join(" + "))
+              .filter(Boolean);
+            names.push(`${this.resultMemberName(m)}${conds.length ? `（${conds.join(" 或 ")}）` : ""}`);
+          }
+          return names.join("、") || "未命中任何成员";
+        }
+        // 形态特性还没取全：把这批人取回来（同一批只发一次；取到后界面自动重算），
+        // 别急着说「没命中」——原阵容的数据未必提过这张礼装
+        if (missing.length) {
+          this.ensureServantForms(missing);
+          return "—（正在读取当前阵容的属性…）";
+        }
+      }
+      // 兜底：引擎只对原阵容给过 traitHits（旧结果没有新阵容的逐人数据）
+      const raw = (result && result.team) || [];
+      if (!raw.some((m) => Array.isArray(m.traitHits))) return "—（旧引擎结果无此数据）";
       const hits = [];
-      for (const m of team) {
+      for (const m of raw) {
         if (m.isSupport) continue;
         const memberHits = (m.traitHits || []).filter((h) => Number(h.craftId) === target);
         if (!memberHits.length) continue;
@@ -4174,7 +4201,7 @@ const App = {
       const traitSet = new Set(traits || []);
       const active = new Set();
       const seenCraft = new Set();
-      for (const m of result.team || []) {
+      for (const m of this.displayedResultTeam(result) || []) {
         const craftIds = [m.craftId];
         if (m.secondCraftId !== null && m.secondCraftId !== undefined) craftIds.push(m.secondCraftId);
         for (const cid of craftIds) {
@@ -4218,17 +4245,22 @@ const App = {
     },
 
     async openResultInfo(result, member, kind, craftIndex = 0) {
+      // ⚠️ 一律按「当前显示的这支队伍」算：同分阵容切换 / 单格换礼装之后，弹窗必须跟着变
+      //    （2026-11-29 玩家报的：切到别的同分队伍后「生效对象」人数不变）
+      const team = this.displayedResultTeam(result) || [];
       if (kind === "craft") {
-        const cid = craftIndex === 1 ? member.secondCraftId : member.craftId;
+        // 这一格「现在挂着」的礼装（替换过就是替换后的），不是原始 member 上那张
+        const cid = this.overriddenCraftId(result, member.position, craftIndex);
         const c = this.craftById(cid);
         if (!c) return;
+        const usedN = this.craftUseCount(c.id, team);
         this.resultInfo = {
           visible: true,
           mode: "craft",
           title: c.name || "礼装",
           subtitle:
             `${c.rarity || 0}★ / ${craftIndex === 1 ? "冠位第二礼装位 · 计算时 Cost 0" : "Cost " + (c.cost || 0)}` +
-            (this.craftUseCount(c.id, result.team) > 1 ? ` · 队里装了 ×${this.craftUseCount(c.id, result.team)}` : ""),
+            (usedN > 1 ? ` · 队里装了 ×${usedN}` : ""),
           rows: [
             { label: "类型", value: c.craftType === "bond" ? "牵绊加成礼装" : "其他礼装" },
             { label: "效果", value: c.detail || c.name || "无特殊效果" },
@@ -4237,7 +4269,7 @@ const App = {
           related: [],
         };
         // 生效对象 = 队伍里**真的吃到**这件礼装的人（不是"谁装备了它"）
-        const players = (result.team || []).filter((m) => !m.isSupport);
+        const players = team.filter((m) => !m.isSupport);
         const hits = await Promise.all(
           players.map(async (m) => {
             try {
@@ -4287,7 +4319,7 @@ const App = {
       // 队伍里所有对该从者生效的礼装（含别人带的、也包括这件自己身上那件）
       const seen = new Set();
       const applied = [];
-      for (const m of result.team || []) {
+      for (const m of team) {
         for (const cid2 of [m.craftId, m.secondCraftId]) {
           if (cid2 === null || cid2 === undefined) continue;
           if (seen.has(Number(cid2))) continue;
@@ -4299,7 +4331,7 @@ const App = {
           const cond = eff.groups.length
             ? `（${eff.groups[0].map((t) => this.traitLabel(t)).join(" + ")}）`
             : "";
-          const usedN = this.craftUseCount(cid2, result.team);
+          const usedN = this.craftUseCount(cid2, team);
           applied.push({
             key: "c" + cid2,
             type: "craft",
