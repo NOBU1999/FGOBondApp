@@ -4924,6 +4924,8 @@ const App = {
         mainStoryBondBonus: this.mode === "pillar" ? 0.2 : 0,
         // 同分礼装替换（默认关；只在最终输出行上算，约 +1 秒）
         craftAlternatives: this.resultSettings.craftAlternatives === true,
+        // 自定义礼装（个人库，引擎读不到 ⇒ 随请求带过去）
+        customCrafts: this.payloadCustomCrafts(),
         baseBond: Number(this.baseBond || 0),
         sortMode: this.sortMode === "points" && Number(this.baseBond || 0) > 0 ? "points" : "multiplier",
         fixedServants,
@@ -4949,6 +4951,25 @@ const App = {
         // 活动从者优先（不足 50% 的档位也保送）；≥50% 由引擎始终保送，与此无关
         eventPriority: !!this.resultSettings.eventPriority,
       };
+    },
+    /** 计算请求里带的自定义礼装（只带启用的）。
+     *  桌面 0.3.8 拆库后引擎只打开静态库 `game.db`，读不到个人库里的 `custom_crafts`
+     *  ⇒ 由界面随请求带过去（安卓运行时库里本来就有，按 id 覆盖、不重复）。 */
+    payloadCustomCrafts() {
+      return (this.customCrafts || [])
+        .filter((c) => c && c.enabled)
+        .map((c) => ({
+          id: Number(c.id),
+          name: String(c.name || "").trim() || `自定义礼装 ${c.id}`,
+          craftType: c.craftType === "other" ? "other" : "bond",
+          cost: Number(c.cost || 0),
+          rarity: Number(c.rarity || 0),
+          percentBonus: Number(c.percentBonus || 0),
+          flatBonus: Number(c.flatBonus || 0),
+          conditionGroups: Array.isArray(c.conditionGroups) ? c.conditionGroups : [],
+          repeatable: !!c.repeatable,
+          enabled: true,
+        }));
     },
     buildPresetPayload(preset) {
       const mode = preset.mode || this.mode;
@@ -4993,6 +5014,8 @@ const App = {
         crownServantIds: presetCrownMode ? (this.crownServantIds || []).map(Number) : [],
         crownAutoServants: !!(presetCrownMode && this.crownAutoServants),
         mainStoryBondBonus: mode === "pillar" ? 0.2 : 0,
+        // 预设重算 / 用预设播种时同样要把自定义礼装带上（引擎读不到个人库）
+        customCrafts: this.payloadCustomCrafts(),
         baseBond: Number(preset.baseBond !== undefined ? preset.baseBond : this.baseBond || 0),
         sortMode: preset.sortMode === "points" ? "points" : "multiplier",
         fixedServants: preset.fixedServants || [],

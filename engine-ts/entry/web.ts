@@ -1,6 +1,6 @@
 // 安卓 / 网页入口（Worker，platformWeb）：宿主先注入库字节与 sql.js 加载器，再调 runCalc。
 import { getPlatform, type Platform } from "../src/platform.ts";
-import { costOverridesOf, loadContext, withServantCostOverrides } from "../src/calculator.ts";
+import { costOverridesOf, loadContext, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
 import { parseRequest } from "../src/models.ts";
 import { searchTopTeams } from "../src/search.ts";
 import { buildPayload, payloadText, makeVerificationTokens } from "../src/verification.ts";
@@ -34,7 +34,10 @@ export async function runCalc(args: RunCalcArgs): Promise<Record<string, any>> {
   // 区服要从**请求**里取：简中服要读 `*_cn` 特性表、并剔掉未实装从者（与桌面完全同口径）
   const baseCtx = await loadContext("(host-provided)", req.server_region, req.mode === "pillar", args.onProgress ?? undefined);
   // 玛修那类"可调 Cost"的请求级覆盖（0/16）
-  const ctx = withServantCostOverrides(baseCtx, costOverridesOf(req.box));
+  const ctx = withCustomCrafts(
+    withServantCostOverrides(baseCtx, costOverridesOf(req.box)),
+    req.custom_crafts,
+  );
   const shouldCancel = args.shouldCancel ?? null;
   const yieldEveryMs = Math.max(0, Number(args.yieldEveryMs ?? 0) || 0);
   const hooks = yieldEveryMs > 0 ? { yieldEveryMs } : null;

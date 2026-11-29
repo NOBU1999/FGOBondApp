@@ -2,6 +2,7 @@
 // 逐条对齐旧 Python 实现（v0.3.0 前）的 calculator 与 TraitBenefitTable。
 import { STAGES } from "./constants.ts";
 import { allRows, getMeta, openDatabase } from "./database.ts";
+import type { CustomCraftDef } from "./models.ts";
 
 // ---------------------------------------------------------------------------
 // 特性匹配加速：位掩码（JS 用 BigInt —— 特性数量会超过 53 位）
@@ -179,6 +180,81 @@ export function withServantCostOverrides(
   const patched = Object.create(Object.getPrototypeOf(ctx)) as DataContext;
   Object.assign(patched, ctx);
   patched.servants = servants;
+  return patched;
+}
+
+/**
+ * 自定义礼装 → 运行时的 CraftInfo（库表口径与请求口径共用这一处）。
+ * `percent_bonus` 是百分数（20 = +20%），这里换算成倍率；`flat_bonus` 原样。
+ */
+export function buildCustomCraft(init: {
+  id: number;
+  name: string;
+  craft_type: string;
+  cost: number;
+  rarity: number;
+  percent_bonus: number;
+  flat_bonus: number;
+  condition_groups: string[][];
+  repeatable: boolean;
+}): CraftInfo {
+  const isBond = init.craft_type === "bond";
+  const trigger = cleanTriggerGroups(init.condition_groups ?? []);
+  const percent = Number(init.percent_bonus ?? 0) / 100;
+  const flat = Number(init.flat_bonus ?? 0);
+  let bonusType: string | null = null;
+  if (isBond) {
+    if (trigger.length > 0) bonusType = "trait";
+    else if (percent > 0 || flat > 0) bonusType = "universal";
+  }
+  return new CraftInfo({
+    id: init.id,
+    name: String(init.name),
+    cost: Number(init.cost ?? 0),
+    rarity: Number(init.rarity ?? 0),
+    bonus_type: bonusType,
+    bonus_value: percent,
+    support_bonus: 0,
+    trigger_traits: trigger,
+    is_bond_ce: isBond,
+    detail: customCraftDetailText(String(init.name), isBond, percent, flat, trigger),
+    is_event_limited: false,
+    flat_bonus: flat,
+    repeatable: Boolean(init.repeatable),
+    is_custom: true,
+  });
+}
+
+/**
+ * 把请求里带来的自定义礼装并进上下文。
+ *
+ * 桌面拆库后引擎只打开静态库 `game.db`，看不到个人库里的 `custom_crafts`；界面本来就把
+ * 这份数据读在手里，计算时一起带过来即可。安卓的运行时库里本来就有，按 id 覆盖、不重复。
+ * ⚠️ 与 withServantCostOverrides 同一口径：**浅拷贝**，绝不就地改传进来的 ctx
+ * （ctx 会在多个请求之间复用）。
+ */
+export function withCustomCrafts(ctx: DataContext, defs: CustomCraftDef[] | null | undefined): DataContext {
+  if (!defs || defs.length === 0) return ctx;
+  const crafts = new Map(ctx.crafts);
+  for (const d of defs) {
+    crafts.set(
+      d.id,
+      buildCustomCraft({
+        id: d.id,
+        name: d.name,
+        craft_type: d.craft_type,
+        cost: d.cost,
+        rarity: d.rarity,
+        percent_bonus: d.percent_bonus,
+        flat_bonus: d.flat_bonus,
+        condition_groups: d.condition_groups,
+        repeatable: d.repeatable,
+      }),
+    );
+  }
+  const patched = Object.create(Object.getPrototypeOf(ctx)) as DataContext;
+  Object.assign(patched, ctx);
+  patched.crafts = crafts;
   return patched;
 }
 
@@ -367,34 +443,26 @@ function loadAllCrafts(db: any): Map<number, CraftInfo> {
   }
   for (const r of customs) {
     const cid = Number(r["id"]);
-    const isBond = r["craft_type"] === "bond";
-    const trigger = cleanTriggerGroups(
-      r["condition_groups_json"] ? JSON.parse(r["condition_groups_json"]) : [],
-    );
-    const percent = Number(r["percent_bonus"] ?? 0) / 100;
-    const flat = Number(r["flat_bonus"] ?? 0);
-    let bonusType: string | null = null;
-    if (isBond) {
-      if (trigger.length > 0) bonusType = "trait";
-      else if (percent > 0 || flat > 0) bonusType = "universal";
+    let trigger: string[][] = [];
+    try {
+      trigger = cleanTriggerGroups(
+        r["condition_groups_json"] ? JSON.parse(r["condition_groups_json"]) : [],
+      );
+    } catch {
+      trigger = [];
     }
     out.set(
       cid,
-      new CraftInfo({
+      buildCustomCraft({
         id: cid,
         name: String(r["name"]),
+        craft_type: r["craft_type"] === "bond" ? "bond" : "other",
         cost: Number(r["cost"] ?? 0),
         rarity: Number(r["rarity"] ?? 0),
-        bonus_type: bonusType,
-        bonus_value: percent,
-        support_bonus: 0,
-        trigger_traits: trigger,
-        is_bond_ce: isBond,
-        detail: customCraftDetailText(String(r["name"]), isBond, percent, flat, trigger),
-        is_event_limited: false,
-        flat_bonus: flat,
+        percent_bonus: Number(r["percent_bonus"] ?? 0),
+        flat_bonus: Number(r["flat_bonus"] ?? 0),
+        condition_groups: trigger,
         repeatable: Boolean(r["repeatable"]),
-        is_custom: true,
       }),
     );
   }

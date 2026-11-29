@@ -119,6 +119,48 @@ export class FixedCraft {
   }
 }
 
+/**
+ * 自定义礼装（用户数据，v0.3.9）：界面把它随计算请求一起带过来。
+ *
+ * 为什么要走请求：0.3.8 拆库后引擎只打开静态库 `game.db`，而自定义礼装存在个人库
+ * `fgo_data.db` 的 `custom_crafts` 表里 ⇒ 引擎读不到（表现：不参与自动搜索；放空格子里
+ * 直接报「礼装不存在: <id>」）。安卓是内存组装运行时库所以一直正常，桌面这套漏了。
+ *
+ * 字段口径与库表一致：`percent_bonus` 是**百分数**（20 = +20%），`flat_bonus` 是固定值。
+ */
+export class CustomCraftDef {
+  id: number;
+  name: string;
+  craft_type: string;
+  cost: number;
+  rarity: number;
+  percent_bonus: number;
+  flat_bonus: number;
+  condition_groups: string[][];
+  repeatable: boolean;
+  constructor(init: {
+    id: number;
+    name: string;
+    craft_type?: string;
+    cost?: number;
+    rarity?: number;
+    percent_bonus?: number;
+    flat_bonus?: number;
+    condition_groups?: string[][];
+    repeatable?: boolean;
+  }) {
+    this.id = init.id;
+    this.name = init.name;
+    this.craft_type = init.craft_type ?? "bond";
+    this.cost = init.cost ?? 0;
+    this.rarity = init.rarity ?? 0;
+    this.percent_bonus = init.percent_bonus ?? 0;
+    this.flat_bonus = init.flat_bonus ?? 0;
+    this.condition_groups = init.condition_groups ?? [];
+    this.repeatable = init.repeatable ?? false;
+  }
+}
+
 export class SupportConfig {
   servant_id: number | null;
   craft_id: number | null;
@@ -139,6 +181,8 @@ export class CalculationRequest {
   support: SupportConfig | null = null;
   cost_limit = 114;
   strategy = STRATEGY_TOTAL_MAX;
+  /** 界面带来的自定义礼装（只含启用的；桌面拆库后引擎自己读不到，见 CustomCraftDef） */
+  custom_crafts: CustomCraftDef[] = [];
   excluded_servant_ids = new Set<number>();
   excluded_craft_ids = new Set<number>();
   support_excluded_craft_ids = new Set<number>();
@@ -260,6 +304,34 @@ export function parseFixedCrafts(rawList: any[]): FixedCraft[] {
   return out;
 }
 
+export function parseCustomCrafts(rawList: any[]): CustomCraftDef[] {
+  const out: CustomCraftDef[] = [];
+  for (const raw of rawList ?? []) {
+    if (!raw || typeof raw !== "object") continue;
+    // 只收启用的：与 0.3.7 引擎查库时的 `WHERE enabled = 1` 同口径
+    if (raw["enabled"] === false) continue;
+    const id = asInt(raw["id"]);
+    if (!Number.isFinite(id) || id === 0) continue;
+    const groups = Array.isArray(raw["conditionGroups"]) ? raw["conditionGroups"] : [];
+    out.push(
+      new CustomCraftDef({
+        id,
+        name: String(raw["name"] ?? "").trim() || `自定义礼装 ${id}`,
+        craft_type: String(raw["craftType"] ?? "bond").toLowerCase() === "other" ? "other" : "bond",
+        cost: Math.max(0, asInt(raw["cost"], 0)),
+        rarity: Math.max(0, asInt(raw["rarity"], 0)),
+        percent_bonus: asFloat(raw["percentBonus"], 0),
+        flat_bonus: asFloat(raw["flatBonus"], 0),
+        condition_groups: groups
+          .filter((g: any) => Array.isArray(g))
+          .map((g: any[]) => g.map((t) => String(t))),
+        repeatable: asBool(raw["repeatable"], false),
+      }),
+    );
+  }
+  return out;
+}
+
 export function parseSupport(raw: any): SupportConfig | null {
   if (!raw) return null;
   if (raw !== null && typeof raw === "object") {
@@ -293,6 +365,7 @@ export function parseRequest(data: AnyRec): CalculationRequest {
   req.fixed_servants = parseFixedServants(data["fixedServants"] ?? []);
   req.fixed_crafts = parseFixedCrafts(data["fixedCrafts"] ?? []);
   req.support = parseSupport(data["support"]);
+  req.custom_crafts = parseCustomCrafts(data["customCrafts"] ?? []);
   req.cost_limit = asInt(data["costLimit"] ?? 114, 114) || 114;
   req.strategy = strategy;
   req.excluded_servant_ids = new Set((data["excludedServantIds"] ?? []).map((x: any) => asInt(x)));

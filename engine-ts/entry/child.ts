@@ -12,7 +12,7 @@
 // 一次计算一个进程：回完 result/error 就退出（内存彻底归还）。
 import fs from "node:fs";
 import { setAppRoot } from "../src/platformNode.ts";
-import { costOverridesOf, loadContext, withServantCostOverrides } from "../src/calculator.ts";
+import { costOverridesOf, loadContext, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
 import { parseRequest } from "../src/models.ts";
 import { searchTopTeams } from "../src/search.ts";
 import { makeVerificationTokens } from "../src/verification.ts";
@@ -53,7 +53,11 @@ async function runCalculate(job: Job, payload: Record<string, any>): Promise<Rec
       : null;
   progress("正在加载本地数据...");
   const baseCtx = await loadContext(job.dbPath, req.server_region, req.mode === "pillar", progress);
-  const ctx = withServantCostOverrides(baseCtx, costOverridesOf(req.box));
+  // 自定义礼装同样只能靠请求带进来（桌面静态库里没有 custom_crafts 表）
+  const ctx = withCustomCrafts(
+    withServantCostOverrides(baseCtx, costOverridesOf(req.box)),
+    req.custom_crafts,
+  );
 
   if (req.cost_limit < 50 || req.cost_limit > 200) {
     throw new Error("Cost上限需在50~200之间");

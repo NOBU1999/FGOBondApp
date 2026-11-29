@@ -21,7 +21,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { costOverridesOf, loadContext, withServantCostOverrides } from "../src/calculator.ts";
+import { costOverridesOf, loadContext, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
 import { parseRequest } from "../src/models.ts";
 import type { CalculationRequest } from "../src/models.ts";
 import { searchTopTeams } from "../src/search.ts";
@@ -1151,7 +1151,70 @@ check(
   require_(checked > 0, "可换礼装列表全为空");
 });
 
-// ---------------- 确定性 RNG（**不是** Python 的 MT19937：形状序列与 Python 不同，
+check(
+  "custom_crafts_from_request",
+  "自定义礼装：桌面拆库后引擎读不到个人库，界面随请求带过来 —— 解析/合并后固定位不再报「礼装不存在」，且不就地改共享 ctx",
+  { needsCtx: true },
+)(async () => {
+  const base = await loadCtx();
+  const ids = [...base.servants.keys()].sort((a, b) => a - b).slice(0, 8);
+  const reqData = {
+    box: ids.map((sid) => ({ id: sid, stage: "fourth", maxBond: false })),
+    fixedServants: [{ position: "front_left", servantId: ids[0] }],
+    fixedCrafts: [{ position: "front_left", craftId: 1, type: "bond", slot: 0 }],
+    costLimit: 116,
+    topN: 3,
+    timeoutMs: 2500,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+    // 玩家实际那件：自建的「最终牵绊固定 +50」（等价于通用英灵肖像）
+    customCrafts: [
+      {
+        id: 1,
+        name: "最终牵绊固定 +50",
+        craftType: "bond",
+        cost: 5,
+        rarity: 4,
+        percentBonus: 0,
+        flatBonus: 50,
+        conditionGroups: [],
+        repeatable: false,
+        enabled: true,
+      },
+    ],
+  };
+  const req = parseRequest(reqData);
+  require_(req.custom_crafts.length === 1, "请求里的自定义礼装没解析出来");
+  const ctx = withCustomCrafts(base, req.custom_crafts);
+  const c = ctx.crafts.get(1);
+  require_(c !== undefined, "自定义礼装没并进上下文");
+  require_(c!.is_custom && c!.is_bond_ce, `自定义礼装的类型/标记不对（is_custom=${c!.is_custom}）`);
+  require_(Math.abs(c!.flat_bonus - 50) < 1e-9, `固定值不对：${c!.flat_bonus}`);
+  require_(c!.bonus_type === "universal", `无条件的 +50 应算全队通用，实际 ${c!.bonus_type}`);
+  require_(!base.crafts.has(1), "withCustomCrafts 就地改了共享 ctx（下个请求会带上不该有的礼装）");
+
+  // 复现 0.3.8 桌面：不合并时必须报「礼装不存在」
+  let err = "";
+  try {
+    await searchTopTeams(base, req, null, null);
+  } catch (e) {
+    err = String((e as any)?.message ?? e);
+  }
+  require_(err.includes("礼装不存在"), `未合并时应当报「礼装不存在」，实际：${err || "居然没报错"}`);
+
+  const res = await searchTopTeams(ctx, req, null, null);
+  require_(res.status === "success" || res.status === "partial", `合并后应当算得出来，实际 status=${res.status}`);
+  const rows = res.top20 ?? [];
+  require_(rows.length > 0, "合并后没有任何结果");
+  for (const r of rows) {
+    const m = (r.team ?? []).find((x: any) => x.position === "front_left");
+    require_(m && Number(m.craftId) === 1, `#${r.rank} 的 front_left 没挂上自定义礼装：${m ? m.craftId : "缺人"}`);
+  }
+});
+
+
 // 判据是性质本身 —— 0 反例 + 可比组数下限） ----------------
 function makeRng(seed: number) {
   let state = seed >>> 0;

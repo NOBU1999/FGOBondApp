@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { setAppRoot } from "../src/platformNode.ts";
-import { costOverridesOf, loadContext, withServantCostOverrides } from "../src/calculator.ts";
+import { costOverridesOf, loadContext, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
 import { parseRequest } from "../src/models.ts";
 import { searchTopTeams } from "../src/search.ts";
 import { makeVerificationTokens } from "../src/verification.ts";
@@ -48,8 +48,12 @@ async function runCalculate(payload: Record<string, any>): Promise<Record<string
       : null;
   progress("正在加载本地数据...");
   const baseCtx = await loadContext(job.dbPath, req.server_region, req.mode === "pillar", progress);
-  // 玛修那类"可调 Cost"的请求级覆盖（0/16）——必须作用在整趟搜索与验证串上
-  const ctx = withServantCostOverrides(baseCtx, costOverridesOf(req.box));
+  // 玛修那类"可调 Cost"的请求级覆盖（0/16）——必须作用在整趟搜索与验证串上；
+  // 自定义礼装同理：桌面的静态库里没有这张表，只能靠请求带进来（v0.3.9 修）
+  const ctx = withCustomCrafts(
+    withServantCostOverrides(baseCtx, costOverridesOf(req.box)),
+    req.custom_crafts,
+  );
 
   if (req.cost_limit < 50 || req.cost_limit > 200) {
     throw new Error("Cost上限需在50~200之间");
