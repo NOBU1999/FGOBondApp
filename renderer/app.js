@@ -210,6 +210,28 @@ const TRAIT_LABELS = Object.assign({}, window.TRAIT_NAMES || {}, {
   weakToEnumaElish: "对Enuma Elish弱点",
 });
 
+// ---- 自定义礼装「选特性」面板的分组（2026-12-01）----
+// 之前是一个输入框 + 浏览器原生 datalist：341 条特性（职阶 / buff / 敌人 / 场地全混在一起）
+// 按中文名排序，点输入框还不弹，同名项也分不清是哪一条。现在按 key 前缀归类（不手写清单，
+// 数据里加了新特性也会自动落到对应组），面板里带中文名 + 原始 key，可搜索。
+const TRAIT_GROUP_ORDER = ["职阶", "副属性", "属性", "性别", "星级", "从者特性", "场地", "Buff / 状态", "敌人 / 卡牌"];
+// 不搜关键词时默认展开的组：牵绊礼装的条件基本只落在这几类里，其余按需「显示全部」
+const TRAIT_DEFAULT_GROUPS = ["职阶", "副属性", "属性", "性别", "星级", "从者特性"];
+const TRAIT_GROUP_RULES = [
+  [/^class/i, "职阶"],
+  [/^attribute/i, "副属性"],
+  [/^alignment/i, "属性"],
+  [/^gender/i, "性别"],
+  [/StarServant$/, "星级"],
+  [/^field/i, "场地"],
+  [/^(buff|skillSeal)/i, "Buff / 状态"],
+  [/^(enemy|attack|card|criticalHit|aoeNP|stNP|instantDeath|forceInstantDeath|demeritFunction|extraBuff|takeruDummyTrait)/i, "敌人 / 卡牌"],
+];
+function traitGroupOf(key) {
+  for (const [re, title] of TRAIT_GROUP_RULES) if (re.test(key)) return title;
+  return "从者特性";
+}
+
 // 默认第 3 个位置（front_right）为助战位
 function makeSlots() {
   return Array.from({ length: 6 }, (_, i) => ({
@@ -325,6 +347,10 @@ const App = {
       customEditing: null,
       customDraft: null,
       customTraitInputs: [],
+      // 自定义礼装「选特性」面板：哪一组的列表开着（null = 都收起）；是否显示冷门类别
+      customTraitPicker: null,
+      customTraitPickerPos: null,
+      customTraitAll: false,
       crownClass: "all",
       // 冠位名单（账号级）：默认冠位 + 保送进池 + 一致性提示，见 任务-终章柱子战牵绊加成.md §9.4
       crownServantIds: [],
@@ -663,10 +689,13 @@ const App = {
     nonParticipatingCraftSet() {
       return new Set((this.nonParticipatingCraftIds || []).map(Number));
     },
-    traitNameOptions() {
-      return Object.keys(TRAIT_LABELS)
-        .sort((a, b) => String(TRAIT_LABELS[a]).localeCompare(String(TRAIT_LABELS[b]), "zh"))
-        .map((key) => ({ key, label: TRAIT_LABELS[key] }));
+    /** 自定义礼装「选特性」面板的全部候选（分组 + 中文名 + 原始 key） */
+    traitPickerCatalog() {
+      return Object.keys(TRAIT_LABELS).map((key) => ({
+        key,
+        label: TRAIT_LABELS[key],
+        group: traitGroupOf(key),
+      }));
     },
     avatarMissingSet() {
       return new Set(this.avatarBroken.map(String));
@@ -4819,6 +4848,7 @@ const App = {
       if (this.customDraft && !confirm("当前编辑尚未保存，确定关闭吗？")) return;
       this.customDraft = null;
       this.customTraitInputs = [];
+      this.resetTraitPicker();
       this.customModalVisible = false;
     },
     blankCustomDraft() {
@@ -4839,6 +4869,7 @@ const App = {
       this.customDraft = this.blankCustomDraft();
       this.customEditing = null;
       this.customTraitInputs = [];
+      this.resetTraitPicker();
     },
     editCustomCraft(item) {
       const draft = JSON.parse(JSON.stringify(item || {}));
@@ -4852,6 +4883,7 @@ const App = {
       this.customDraft = draft;
       this.customEditing = item;
       this.customTraitInputs = draft.conditionGroups.map(() => "");
+      this.resetTraitPicker();
     },
     async deleteCustomCraft(item) {
       if (!item) return;
@@ -4874,27 +4906,118 @@ const App = {
       this.customDraft.conditionGroups = this.customDraft.conditionGroups || [];
       this.customDraft.conditionGroups.push([]);
       this.customTraitInputs.push("");
+      this.openTraitPicker(this.customDraft.conditionGroups.length - 1); // 新组直接把候选列表摊开
     },
     customSetUnconditional() {
       if (!this.customDraft) return;
       this.customDraft.conditionGroups = [];
       this.customTraitInputs = [];
+      this.resetTraitPicker();
     },
     customSetConditional() {
       if (!this.customDraft) return;
       if (!this.customDraft.conditionGroups || !this.customDraft.conditionGroups.length) {
         this.customDraft.conditionGroups = [[]];
         this.customTraitInputs = [""];
+        this.openTraitPicker(0); // 刚切到「按条件」：直接把候选摊开
       }
     },
     customCancelEdit() {
       this.customDraft = null;
       this.customTraitInputs = [];
+      this.resetTraitPicker();
     },
     customRemoveGroup(index) {
       if (!this.customDraft) return;
       this.customDraft.conditionGroups.splice(index, 1);
       this.customTraitInputs.splice(index, 1);
+      this.customTraitPicker = null;
+    },
+    // ---- 自定义礼装「选特性」面板（2026-12-01 替换原生 datalist，见 TRAIT_GROUP_* 注释）----
+    resetTraitPicker() {
+      this.customTraitPicker = null;
+      this.customTraitPickerPos = null;
+      this.customTraitAll = false;
+    },
+    openTraitPicker(groupIndex, ev) {
+      const gi = Number(groupIndex);
+      this.customTraitPicker = gi;
+      // 面板用 fixed 浮在输入框下方/上方：编辑区是可滚动的，内联排布会被裁在可视区外
+      // （2026-12-01 实测：条件组在底部时摊开完全看不见）
+      if (ev && ev.target) {
+        this.customTraitPickerPos = this.traitPickerPosition(ev.target);
+        return;
+      }
+      // 不是从输入框触发的（比如刚点「按条件」）：等这一帧渲染完，再按输入框自己的位置算
+      this.customTraitPickerPos = null;
+      if (typeof this.$nextTick !== "function") return;
+      this.$nextTick(() => {
+        const refs = this.$refs ? this.$refs.customTraitInput : null;
+        const el = Array.isArray(refs) ? refs[gi] : refs;
+        if (el && el.getBoundingClientRect) this.customTraitPickerPos = this.traitPickerPosition(el);
+      });
+    },
+    /** 按输入框在屏幕上的位置算浮层坐标；下方放不下就翻到上方 */
+    traitPickerPosition(el) {
+      const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!rect || !rect.width) return null;
+      const gap = 6;
+      const viewport = (typeof window !== "undefined" && window.innerHeight) || 800;
+      const spaceBelow = viewport - rect.bottom - gap - 12;
+      const spaceAbove = rect.top - gap - 12;
+      const openBelow = spaceBelow >= 200 || spaceBelow >= spaceAbove;
+      const maxHeight = Math.max(160, Math.min(320, openBelow ? spaceBelow : spaceAbove));
+      const style = {
+        left: Math.round(rect.left) + "px",
+        width: Math.round(rect.width) + "px",
+        maxHeight: Math.round(maxHeight) + "px",
+      };
+      if (openBelow) style.top = Math.round(rect.bottom + gap) + "px";
+      else style.bottom = Math.round(viewport - rect.top + gap) + "px";
+      return style;
+    },
+    closeTraitPicker() {
+      this.customTraitPicker = null;
+      this.customTraitPickerPos = null;
+    },
+    /** 面板这一组该列什么：有关键词就按中文名 / 原始 key 过滤全部类别，没有就按默认分组 */
+    traitPickerGroups(groupIndex) {
+      const gi = Number(groupIndex);
+      const draftGroups = (this.customDraft && this.customDraft.conditionGroups) || [];
+      const own = new Set(draftGroups[gi] || []);
+      const elsewhere = new Set();
+      draftGroups.forEach((g, i) => {
+        if (i === gi) return;
+        (g || []).forEach((k) => elsewhere.add(k));
+      });
+      const kw = String((this.customTraitInputs || [])[gi] || "").trim().toLowerCase();
+      const buckets = {};
+      for (const t of this.traitPickerCatalog) {
+        if (kw) {
+          const label = String(t.label || "").toLowerCase();
+          if (!label.includes(kw) && !t.key.toLowerCase().includes(kw)) continue;
+        } else if (!this.customTraitAll && !TRAIT_DEFAULT_GROUPS.includes(t.group)) {
+          continue;
+        }
+        (buckets[t.group] = buckets[t.group] || []).push({
+          key: t.key,
+          label: t.label,
+          selected: own.has(t.key),
+          usedElsewhere: !own.has(t.key) && elsewhere.has(t.key),
+        });
+      }
+      return TRAIT_GROUP_ORDER.filter((g) => buckets[g] && buckets[g].length)
+        .map((g) => ({ title: g, items: buckets[g] }));
+    },
+    /** 面板里点一条 = 直接按 key 加进这一组（同名中文名也不会加错，这是旧 datalist 的老毛病） */
+    pickCustomTrait(groupIndex, key) {
+      if (!this.customDraft || !key) return;
+      const gi = Number(groupIndex);
+      const groups = this.customDraft.conditionGroups || [];
+      if (!groups[gi]) groups[gi] = [];
+      if (!groups[gi].includes(key)) groups[gi].push(key);
+      this.customTraitInputs[gi] = ""; // 清掉关键词：面板回到全量，可以接着连选
+      this.customTraitPicker = gi;
     },
     resolveCustomTrait(input) {
       const kw = String(input || "").trim().toLowerCase();
@@ -4907,16 +5030,25 @@ const App = {
     },
     customAddTrait(groupIndex) {
       if (!this.customDraft) return;
-      const input = (this.customTraitInputs[groupIndex] || "").trim();
-      const key = this.resolveCustomTrait(input);
+      const gi = Number(groupIndex);
+      const typed = (this.customTraitInputs[gi] || "").trim();
+      if (!typed) {
+        // 空着点「添加」= 把候选列表摊开，别塞一条用户没见过的东西进去
+        this.openTraitPicker(gi);
+        return;
+      }
+      // 优先用面板里当前筛到的第一条（也就是用户眼前看到的那条），找不到再退回文字模糊匹配
+      const options = this.traitPickerGroups(gi).reduce((acc, g) => acc.concat(g.items), []);
+      const hit = options.find((o) => !o.selected) || options[0];
+      const key = hit ? hit.key : this.resolveCustomTrait(typed);
       if (!key) {
         alert("找不到该条件，请输入或选择有效的特性名称/关键字");
         return;
       }
       const groups = this.customDraft.conditionGroups || [];
-      if (!groups[groupIndex]) groups[groupIndex] = [];
-      if (!groups[groupIndex].includes(key)) groups[groupIndex].push(key);
-      this.customTraitInputs[groupIndex] = "";
+      if (!groups[gi]) groups[gi] = [];
+      if (!groups[gi].includes(key)) groups[gi].push(key);
+      this.customTraitInputs[gi] = "";
     },
     customRemoveTrait(groupIndex, key) {
       if (!this.customDraft) return;
@@ -4959,6 +5091,7 @@ const App = {
       await this.persistCustomCrafts();
       this.customDraft = null;
       this.customTraitInputs = [];
+      this.resetTraitPicker();
       this.customModalVisible = false;
     },
     async persistCustomCrafts() {
@@ -6778,7 +6911,7 @@ const App = {
           <h2>自定义礼装</h2>
           <button class="secondary" @click="closeCustomManager">✕</button>
         </div>
-        <div class="custom-manager-layout">
+        <div class="custom-manager-layout" @click="closeTraitPicker">
           <div class="custom-list">
             <button class="primary" style="margin-bottom:8px;width:100%" @click="newCustomCraft">＋ 新建礼装</button>
             <div v-if="!customCrafts.length" class="empty">暂无自定义礼装</div>
@@ -6796,7 +6929,7 @@ const App = {
               <button class="secondary danger" @click="deleteCustomCraft(c)">删除</button>
             </div>
           </div>
-          <div v-if="customDraft" class="custom-editor">
+          <div v-if="customDraft" class="custom-editor" @click.stop @scroll="closeTraitPicker">
             <div class="overlay-head">
               <h3>{{ customEditing ? '编辑礼装' : '新建礼装' }}</h3>
             </div>
@@ -6843,9 +6976,51 @@ const App = {
                       <button type="button" class="chip-x" @click="customRemoveTrait(gi, tk)">×</button>
                     </span>
                   </div>
-                  <div class="trait-add-row">
-                    <input v-model="customTraitInputs[gi]" list="custom-trait-options" placeholder="输入/选择特性，如 杀阶" @keyup.enter="customAddTrait(gi)" />
-                    <button class="secondary" @click="customAddTrait(gi)">添加条件</button>
+                  <div class="trait-add-row" @click.stop>
+                    <input
+                      ref="customTraitInput"
+                      v-model="customTraitInputs[gi]"
+                      placeholder="搜特性：中文或英文，如 杀阶 / 龙 / genderFemale"
+                      @focus="openTraitPicker(gi, $event)"
+                      @input="openTraitPicker(gi, $event)"
+                      @keydown.enter.prevent="customAddTrait(gi)"
+                      @keydown.esc="closeTraitPicker"
+                    />
+                    <button class="secondary" @click.stop="customAddTrait(gi)">添加</button>
+                  </div>
+                  <!-- 候选面板：分组 + 中文名 + 原始 key（同名特性不再分不清，见 TRAIT_GROUP_* 注释） -->
+                  <div
+                    v-if="customTraitPicker === gi"
+                    class="trait-picker-panel"
+                    :class="{ floating: !!customTraitPickerPos }"
+                    :style="customTraitPickerPos || null"
+                    @click.stop
+                  >
+                    <div v-if="!traitPickerGroups(gi).length" class="trait-picker-empty">没有匹配的特性，换个关键字试试</div>
+                    <template v-for="grp in traitPickerGroups(gi)" :key="grp.title">
+                      <div class="trait-picker-group">{{ grp.title }}</div>
+                      <button
+                        v-for="opt in grp.items"
+                        :key="opt.key"
+                        type="button"
+                        class="trait-picker-item"
+                        :class="{ selected: opt.selected }"
+                        :disabled="opt.selected"
+                        :title="opt.selected ? '这一组里已经有了' : (opt.usedElsewhere ? '另一个条件组里已经有（这里再加就是“且”）' : opt.key)"
+                        @click.stop="pickCustomTrait(gi, opt.key)"
+                      >
+                        <span class="trait-picker-label">{{ opt.label }}</span>
+                        <span class="trait-picker-key">{{ opt.key }}</span>
+                        <span v-if="opt.selected" class="trait-picker-flag">已选</span>
+                        <span v-else-if="opt.usedElsewhere" class="trait-picker-flag dim">其他组已有</span>
+                      </button>
+                    </template>
+                    <div class="trait-picker-foot">
+                      <span class="text-muted small">不用打字也能翻；冷门类别在这里展开</span>
+                      <button type="button" class="secondary" @click.stop="customTraitAll = !customTraitAll">
+                        {{ customTraitAll ? '只看常用类别' : '显示全部特性（场地 / Buff / 敌人）' }}
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <button class="secondary" @click="customAddGroup">＋ 添加“或”条件组</button>
@@ -6857,9 +7032,6 @@ const App = {
             </div>
           </div>
         </div>
-        <datalist id="custom-trait-options">
-          <option v-for="t in traitNameOptions" :key="t.key" :value="t.label">{{ t.key }}</option>
-        </datalist>
       </div>
     </div>
 

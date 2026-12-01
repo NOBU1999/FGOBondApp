@@ -1094,11 +1094,79 @@ body.drag-selecting .box-cell { cursor: crosshair; }
 }
 .trait-add-row input {
   flex: 1;
+  min-width: 0;
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
+}
+/* 自定义礼装「选特性」面板（2026-12-01：原生 datalist 换成可搜索的分组列表） */
+.trait-picker-panel {
+  margin-top: 6px;
+  padding: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+/* 浮层模式（按输入框坐标 fixed 定位，定在编辑区外也不被滚动裁掉） */
+.trait-picker-panel.floating {
+  position: fixed;
+  z-index: 999;
+  margin-top: 0;
+  background: #22223a;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.trait-picker-group {
+  position: sticky;
+  top: -6px;
+  z-index: 1;
+  padding: 4px 4px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--panel2);
+}
+.trait-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.trait-picker-item:hover:not(:disabled) { background: rgba(122, 162, 247, 0.18); }
+.trait-picker-item.selected { opacity: 0.55; cursor: default; }
+.trait-picker-label { flex: 0 0 auto; }
+.trait-picker-key {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.trait-picker-flag { flex: 0 0 auto; font-size: 11px; color: var(--ok); }
+.trait-picker-flag.dim { color: var(--muted); }
+.trait-picker-empty { padding: 8px 6px; font-size: 12px; color: var(--muted); }
+.trait-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
 }
 
 /* 更新数据弹窗 */
