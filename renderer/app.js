@@ -4418,8 +4418,11 @@ const App = {
     },
 
     // ---------- 队伍 ----------
-    resetTeam() {
-      if (!confirm("此操作将清空所有格子、固定状态、助战状态、冠位标记，并恢复Cost上限/策略/基础数值/模式，是否继续？")) return;
+    /** 清空**当前模式**的队伍（不跳模式）。清完顺手把这一模式的编队记忆也刷成空的，
+     *  否则切走再切回来，旧队伍又会被「编队记忆」恢复出来（2026-12-01 用户报的矛盾）。 */
+    async resetTeam() {
+      const modeName = this.mode === "pillar" ? "终章柱子战" : (this.mode === "crown" || this.crownModeOn ? "戴冠战" : "普通战斗");
+      if (!confirm(`此操作会清空「${modeName}」的编队：所有格子、固定状态、助战状态、冠位标记，并恢复 Cost 上限 / 策略 / 基础数值等设置（不会切到其他模式）。是否继续？`)) return;
       this.slots = makeSlots();
       this.costLimit = 116;
       this.strategy = "total_max";
@@ -4428,9 +4431,9 @@ const App = {
       this.targetServantKeyword = "";
       this.baseBond = 0;
       this.sortMode = "multiplier";
-      this.mode = "normal";
       this.crownClass = "all";
       this.results = [];
+      await this.saveTeamMemoryForCurrentMode();
     },
     randomFillFree() {
       const usedIds = new Set(this.slots.filter((s) => s.servantId !== null).map((s) => s.servantId));
