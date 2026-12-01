@@ -2126,8 +2126,65 @@ const App = {
         .filter(Boolean)
         .join(" + ") || "无礼装";
     },
+    /** 「当前显示的这一支」用到的礼装（含助战可并入的那些），口径同引擎 `_effect_crafts` */
+    displayedTeamEffectCrafts(team) {
+      const list = team || [];
+      const players = list.filter((m) => !m.isSupport);
+      const sup = list.find((m) => m.isSupport) || {};
+      return this.teamEffectCrafts({
+        craftIds: players.map((m) => m.craftId),
+        secondCraftIds: players.map((m) => m.secondCraftId),
+        supportCraftId: sup.craftId === undefined ? null : sup.craftId,
+        supportSecondCraftId: sup.secondCraftId === undefined ? null : sup.secondCraftId,
+      });
+    },
+    /**
+     * 这一行「当前显示」的队伍命中的特性礼装条件（替换 `r.traitCoverage`）。
+     *
+     * 2026-12-01 修：`r.traitCoverage` 是引擎对**本行原来那一支**算的，切同分阵容 / 换同分礼装后不变，
+     * 于是展开详情里那排「命中的特性礼装条件」和对比表「特性覆盖」都还停在原阵容。
+     * 口径照引擎 `evaluate.ts`：只算玩家位；满绊且「自身参与收益」关的那位加成记 0、也不计命中；
+     * 一张特性礼装只要有一组条件全部命中就算，命中组的全部特性都计入覆盖。
+     * 没换队 / 没换礼装（`displayedResultTeam` 原样返回同一数组）时直接用引擎值，免得和引擎算出两套。
+     */
+    displayedTraitCoverage(result) {
+      const raw = (result && result.team) || [];
+      const team = this.displayedResultTeam(result) || [];
+      if (team === raw) return (result && result.traitCoverage) || [];
+      const players = team.filter((m) => !m.isSupport);
+      if (!players.length) return [];
+      const traitCrafts = this.displayedTeamEffectCrafts(team)
+        .map((c) => (typeof BondMath !== "undefined" ? BondMath.normCraft(c) : null))
+        .filter((c) => c && c.isBond && c.bonusType === "trait" && c.groups && c.groups.length);
+      if (!traitCrafts.length) return [];
+      const forms = this.servantForms || {};
+      const coverage = new Set();
+      const missing = [];
+      for (const m of players) {
+        const flags = this.bondFlagsFor((this.box && this.box[m.servantId]) || {});
+        if (flags.maxBond && !flags.switch2) continue; // 引擎：这一位倍率记 0，特性也不计命中
+        // 形态跟着「这一位在界面上用的那个形态」走（换人 / 换礼装后由 recomputeMemberBonus 写好）
+        const traits = (forms[m.servantId] || {})[String(m.stage || "fourth")];
+        if (!traits) {
+          // 形态数据还没取到：这一帧先用引擎值，取回来（下面那次 ensure）自动重算
+          missing.push(Number(m.servantId));
+          continue;
+        }
+        const set = new Set(traits);
+        for (const c of traitCrafts) {
+          for (const g of c.groups) {
+            if (g.every((t) => set.has(t))) for (const t of g) coverage.add(t);
+          }
+        }
+      }
+      if (missing.length) {
+        this.ensureServantForms(missing);
+        return (result && result.traitCoverage) || [];
+      }
+      return [...coverage].sort(); // 引擎 sortedStrings 也是直接 sort()
+    },
     traitCoverageText(result) {
-      return ((result && result.traitCoverage) || []).map((t) => this.traitLabel(t)).join("、");
+      return this.displayedTraitCoverage(result).map((t) => this.traitLabel(t)).join("、");
     },
     craftBonusDetailText(d) {
       if (!d) return "";
@@ -2235,8 +2292,9 @@ const App = {
             lines.push(`    礼装加成：${m.craftBonusDetails.map((d) => this.craftBonusDetailText(d)).join("；")}`);
           }
         }
-        if (r.traitCoverage && r.traitCoverage.length) {
-          lines.push(`  特性覆盖：${this.traitCoverageText(r)}`);
+        const coverage = this.displayedTraitCoverage(r);
+        if (coverage.length) {
+          lines.push(`  特性覆盖：${coverage.map((t) => this.traitLabel(t)).join("、")}`);
         }
         // 「选它就等于全选整组」：同分可替换阵容整组一起写进摘要，
         // 免得对方按摘要复现时只看到被合并后的那一支。
@@ -6537,10 +6595,10 @@ const App = {
                 </tr>
               </tbody>
             </table>
-            <div v-if="r.traitCoverage && r.traitCoverage.length" class="detail-extra">
+            <div v-if="displayedTraitCoverage(r).length" class="detail-extra">
               <div style="margin-bottom:4px;font-weight:600">命中的特性礼装条件</div>
               <div class="trait-info">
-                <span v-for="t in r.traitCoverage" :key="t" class="trait-chip">{{ traitLabel(t) }}</span>
+                <span v-for="t in displayedTraitCoverage(r)" :key="t" class="trait-chip">{{ traitLabel(t) }}</span>
               </div>
             </div>
             <div v-if="resultTeamCrafts(r).length" class="detail-extra">
@@ -7538,7 +7596,7 @@ const App = {
               <tr>
                 <td>特性覆盖</td>
                 <td v-for="r in compareResults" :key="'trait-' + r.rank">
-                  <span v-if="r.traitCoverage && r.traitCoverage.length">{{ traitCoverageText(r) }}</span>
+                  <span v-if="displayedTraitCoverage(r).length">{{ traitCoverageText(r) }}</span>
                   <span v-else class="text-muted">—</span>
                 </td>
               </tr>
