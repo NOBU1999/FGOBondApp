@@ -11,6 +11,7 @@ const { getAppRoot, getDbPath, getGameDbPath } = require("./paths");
 const { resetStaticData } = require("./db-reset");
 const { diagLog, tailOf, readDiagLog, clearDiagLog } = require("./diag-log");
 const avatars = require("./avatars");
+const craftFaces = require("./craft-faces");
 const { createDataBridge, BRIDGE_METHOD_NAMES } = require("../shared/bridge/data-bridge.mjs");
 
 let activeEngine = null;
@@ -283,6 +284,9 @@ function registerIpcHandlers() {
   ipcMain.handle("avatars:ensure", async (event) => backfillAvatars(event));
 
   ipcMain.handle("avatars:data", async (_event, id) => avatars.getAvatarData(id));
+
+  // ---------------- 缺失的牵绊礼装卡面（更新数据后新礼装没有图，界面按需补） ----------------
+  ipcMain.handle("craftfaces:data", async (_event, id) => craftFaces.getCraftFaceData(id));
 
   // ---------------- 重置数据库（只重建静态数据，个人数据保留） ----------------
   ipcMain.handle("db:reset-static", async (event) => {

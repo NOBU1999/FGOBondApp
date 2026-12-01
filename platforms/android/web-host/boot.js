@@ -552,6 +552,74 @@
     }
   };
 
+  // ---- 牵绊礼装卡面：更新数据带来的新礼装没有图时按需下载（与头像同一套做法） ----
+  //   只服务牵绊礼装（通用系列 / 自定义 / 其他礼装都不走这里）。
+  const CRAFT_FACE_CDN = "https://static.atlasacademy.io/{region}/EquipFaces/f_{id}0.png";
+
+  async function readCraftFaceFromDataDir(id) {
+    const fs = getFilesystem();
+    if (!fs) return null;
+    try {
+      const res = await fs.readFile({ path: `craftface/${id}.png`, directory: "DATA" });
+      const data = res && res.data;
+      if (typeof data === "string" && data) return `data:image/png;base64,${data}`;
+    } catch (_) {
+      /* 还没下载过，属正常 */
+    }
+    return null;
+  }
+
+  async function downloadCraftFace(id) {
+    let lastError = null;
+    for (const region of AVATAR_REGIONS) {
+      const url = CRAFT_FACE_CDN.replace("{region}", region).replace("{id}", String(id));
+      try {
+        const resp = await fetch(url, { cache: "no-store" });
+        if (!resp.ok) {
+          lastError = new Error(`${region} HTTP ${resp.status}`);
+          continue;
+        }
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        if (!isPngBytes(bytes)) {
+          lastError = new Error(`${region} 返回的不是 PNG`);
+          continue;
+        }
+        const fs = getFilesystem();
+        if (fs) {
+          try {
+            await fs.writeFile({
+              path: `craftface/${id}.png`,
+              directory: "DATA",
+              data: bytesToBase64(bytes),
+              recursive: true,
+            });
+          } catch (err) {
+            pushDiag("warn", `礼装卡面落盘失败 ${id}：${(err && err.message) || err}`);
+          }
+        }
+        return `data:image/png;base64,${bytesToBase64(bytes)}`;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("下载失败");
+  }
+
+  api.getCraftFaceData = async (id) => {
+    const key = String(id == null ? "" : id).replace(/[^0-9]/g, "");
+    if (!key || key === "0") return { ok: false, error: "无效的礼装 ID" };
+    try {
+      const local = await readCraftFaceFromDataDir(key);
+      if (local) return { ok: true, dataUrl: local, cached: true };
+      const dataUrl = await downloadCraftFace(key);
+      return { ok: true, dataUrl, cached: false };
+    } catch (err) {
+      const message = (err && err.message) || String(err);
+      pushDiag("warn", `礼装卡面获取失败 ${key}：${message}`);
+      return { ok: false, error: message };
+    }
+  };
+
   // ---- 诊断日志读取/清空（初始化失败时也能用，所以不走排队代理） ----
   api.getDiagnosticLog = async () => {
     const fs = getFilesystem();

@@ -292,6 +292,9 @@ const App = {
       avatarBroken: [],
       localAvatars: {}, // 运行时补下来的头像（id -> data URL）
       avatarTried: {}, // 已经尝试补过的 id（避免反复请求）
+      localCraftFaces: {}, // 运行时补下来的牵绊礼装卡面（id -> data URL）
+      craftFaceBroken: [], // 包内没有、也没下到的卡面 id（避免反复 404）
+      craftFaceTried: {}, // 已经尝试补过的礼装 id
       diagLogText: "", // 诊断日志（宿主提供 getDiagnosticLog 时才用）
       diagLogLines: 0,
       diagLogLoaded: false,
@@ -2532,12 +2535,22 @@ const App = {
       };
     },
     hasCraftImageId(craftId) {
-      return CRAFT_IMAGE_IDS.has(Number(craftId));
+      const id = Number(craftId);
+      if (!Number.isFinite(id) || id <= 0) return false;
+      const key = String(id);
+      if (this.localCraftFaces && this.localCraftFaces[key]) return true;
+      if ((this.craftFaceBroken || []).includes(key)) return false;
+      if (CRAFT_IMAGE_IDS.has(id)) return true;
+      // 更新数据带来的新牵绊礼装：包里没有图，先当"有"，让 <img> 去触发一次按需补图
+      return this.craftFaceAutoCandidate(this.craftById(id));
     },
     hasCraftImage(c) {
       return !!(c && c.id !== undefined && this.hasCraftImageId(c.id));
     },
     craftImagePathId(craftId) {
+      const key = String(Number(craftId));
+      const local = this.localCraftFaces && this.localCraftFaces[key];
+      if (local) return local;
       return `./assets/craftface/${craftId}.png`;
     },
     craftImagePath(c) {
@@ -2634,6 +2647,62 @@ const App = {
       const ids = this.avatarBroken.slice();
       this.avatarTried = {};
       ids.forEach((id) => this.requestAvatar(id));
+    },
+    // ---------------- 牵绊礼装卡面：包里没有时按需补（与头像同一套做法） ----------------
+    /** 要不要走"缺图自愈"：只认牵绊礼装；通用系列（-10 / -20~-22）与自定义礼装都不走 */
+    craftFaceAutoCandidate(c) {
+      if (!c) return false;
+      const id = Number(c.id);
+      if (!Number.isFinite(id) || id <= 0) return false;
+      if (c.isCustom || c.isGenericCraft) return false;
+      return c.isBondCe === true || Number(c.isBondCe) === 1;
+    },
+    /** <img> 报错时调用：记下来（别反复 404）并顺手补一张 */
+    markCraftFaceBroken(id) {
+      const key = String(Number(id));
+      if (!Number.isFinite(Number(key))) return;
+      if (!(this.craftFaceBroken || []).includes(key)) {
+        this.craftFaceBroken = [...(this.craftFaceBroken || []), key];
+      }
+      this.requestCraftFace(key);
+    },
+    /**
+     * 取一张本机没有的卡面：主进程先找本地（运行时补下来的），没有才去下载。
+     * 拿到后换成 data URL 显示；拿不到就维持"没有卡面"的现状，不弹错、不重试。
+     */
+    async requestCraftFace(id) {
+      const key = String(Number(id));
+      if (!Number.isFinite(Number(key)) || Number(key) <= 0) return;
+      if (this.craftFaceTried[key]) return;
+      this.craftFaceTried[key] = true;
+      const api = window.fgo;
+      if (!api || typeof api.getCraftFaceData !== "function") return;
+      try {
+        const r = await api.getCraftFaceData(key);
+        if (!r || !r.ok || !r.dataUrl) return;
+        this.localCraftFaces = Object.assign({}, this.localCraftFaces, { [key]: r.dataUrl });
+        this.craftFaceBroken = (this.craftFaceBroken || []).filter((k) => k !== key);
+      } catch (_) {
+        // 取不到就当作没有卡面（与现状一致），不打扰用户
+      }
+    },
+    /** 更新数据之后：牵绊礼装里包里没有图的，一次性主动补（不用等 404 才触发） */
+    retryMissingCraftFaces() {
+      const ids = (this.bondCrafts || []).map((c) => Number(c.id));
+      const missing = [];
+      for (const id of ids) {
+        if (!Number.isFinite(id) || id <= 0) continue;
+        const key = String(id);
+        if (CRAFT_IMAGE_IDS.has(id)) continue;
+        if (this.localCraftFaces && this.localCraftFaces[key]) continue;
+        missing.push(key);
+      }
+      if (!missing.length) return;
+      // 上一轮失败的允许重试（否则 craftFaceTried 会把它永久挡住）
+      const tried = Object.assign({}, this.craftFaceTried || {});
+      missing.forEach((key) => delete tried[key]);
+      this.craftFaceTried = tried;
+      missing.forEach((key) => this.requestCraftFace(key));
     },
     // ---------------- 诊断日志（设置里查看 / 复制；安卓端最需要，桌面也有） ----------------
     diagLogAvailable() {
@@ -4334,6 +4403,7 @@ const App = {
           const usedN = this.craftUseCount(cid2, team);
           applied.push({
             key: "c" + cid2,
+            craftId: Number(cid2),
             type: "craft",
             name: c2.name || "礼装",
             sub: `${eff.kind} +${eff.pct}%${cond}` + (usedN > 1 ? ` · 队里 ×${usedN}` : ""),
@@ -5489,6 +5559,8 @@ const App = {
             this.updateResult = Object.assign({}, r, { uiReloaded: true });
             // 更新时主进程会顺手补齐缺失头像，这里让之前显示不出来的头像重新加载
             this.retryBrokenAvatars();
+            // 牵绊礼装卡面同理：新礼装包里没有图，按需补一次
+            this.retryMissingCraftFaces();
           } catch (reloadErr) {
             this.updateError = (this.updateError ? this.updateError + "\n" : "") + ("刷新界面数据失败: " + (reloadErr.message || String(reloadErr)));
           }
@@ -5951,7 +6023,7 @@ const App = {
               @drop.prevent="onCraftDrop($event, i, cs.index)"
             >
               <template v-if="cs.craftId !== null && cs.craftId !== undefined">
-                <img v-if="hasCraftImage(cs.craft)" :src="craftImagePath(cs.craft)" class="cell-craft-img" alt="" />
+                <img v-if="hasCraftImage(cs.craft)" :src="craftImagePath(cs.craft)" class="cell-craft-img" alt="" @error="markCraftFaceBroken(cs.craftId)" />
                 <div class="cell-name small">{{ cs.craft.name }}</div>
                 <div class="cell-meta">{{ cs.craft.rarity }}★ / {{ cs.index === 1 ? 'Cost 0' : 'Cost ' + cs.craft.cost }}</div>
                 <div class="cell-effect">{{ craftEffect(cs.craft) }}</div>
@@ -6340,7 +6412,7 @@ const App = {
                   @contextmenu="openResultContext($event, r, m, 'craft', cm.index)"
                   @click.stop="craftAltOpenable(r, m.position, cm.index) && toggleCraftAlt(r, m.position, cm.index)"
                 >
-                  <img v-if="cm.hasImage" :src="craftImagePathId(cm.craftId)" class="mini-craft-img" alt="" />
+                  <img v-if="cm.hasImage" :src="craftImagePathId(cm.craftId)" class="mini-craft-img" alt="" @error="markCraftFaceBroken(cm.craftId)" />
                   <span v-else class="mini-craft-name">{{ cm.craftName || '无礼装' }}</span>
                   <span v-if="craftAltFor(r, m.position, cm.index).length" class="mini-craft-alt-hint">可换 {{ craftAltFor(r, m.position, cm.index).length }}</span>
                 </div>
@@ -6353,7 +6425,7 @@ const App = {
                     :title="((craftById(opt.id) || {}).name || opt.id) + '（cost ' + craftCostById(opt.id) + '）' + (opt.isOriginal ? '：点它撤回这一格的替换' : (opt.inTeam ? '：本行其他成员已经装着这张' : ''))"
                     @click.stop="chooseCraftAlt(r, m.position, cm.index, opt.id)"
                   >
-                    <img v-if="hasCraftImageId(opt.id)" :src="craftImagePathId(opt.id)" class="mini-craft-alt-img" alt="" />
+                    <img v-if="hasCraftImageId(opt.id)" :src="craftImagePathId(opt.id)" class="mini-craft-alt-img" alt="" @error="markCraftFaceBroken(opt.id)" />
                     <span v-else class="mini-craft-alt-name">{{ (craftById(opt.id) || {}).name || opt.id }}</span>
                     <span v-if="opt.isOriginal" class="mini-craft-alt-badge">原礼装</span>
                     <span v-else-if="opt.inTeam" class="mini-craft-alt-badge">队内已有</span>
@@ -6530,7 +6602,7 @@ const App = {
             <img v-if="overlay.target === 'servant' && !avatarMissingSet.has(String(item.id))" :src="avatarPath(item.id)" class="pick-avatar" alt="" @error="markAvatarBroken(item.id)" />
             <div v-else-if="overlay.target === 'servant'" class="pick-name">{{ item.name.charAt(0) }}</div>
             <template v-if="overlay.target === 'craft'">
-              <img v-if="hasCraftImage(item)" :src="craftImagePath(item)" class="pick-craft-img" alt="" />
+              <img v-if="hasCraftImage(item)" :src="craftImagePath(item)" class="pick-craft-img" alt="" @error="markCraftFaceBroken(item.id)" />
               <div class="pick-name">{{ item.name }}</div>
             </template>
             <div class="pick-meta">{{ overlay.target === 'servant' ? item.class : (item.rarity + '★') }} / Cost {{ item.cost }}</div>
@@ -7168,7 +7240,7 @@ const App = {
           <div class="result-related-list">
             <div v-for="it in resultInfo.related" :key="it.key" class="result-related-item" :title="it.title || it.name">
               <img v-if="it.type === 'servant'" :src="it.img" class="related-avatar" alt="" />
-              <img v-else-if="it.img" :src="it.img" class="related-craft" alt="" />
+              <img v-else-if="it.img" :src="it.img" class="related-craft" alt="" @error="markCraftFaceBroken(it.craftId)" />
               <div v-else class="related-noimg">无图</div>
               <div class="related-text">
                 <span class="related-name">{{ it.name }}</span>

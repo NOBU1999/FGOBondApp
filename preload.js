@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld("fgo", {
   copyText: (text) => ipcRenderer.invoke("clipboard:write", toPlain(text)),
   ensureAvatars: () => ipcRenderer.invoke("avatars:ensure"),
   getAvatarData: (id) => ipcRenderer.invoke("avatars:data", toPlain(id)),
+  getCraftFaceData: (id) => ipcRenderer.invoke("craftfaces:data", toPlain(id)),
   getDiagnosticLog: () => ipcRenderer.invoke("log:read"),
   clearDiagnosticLog: () => ipcRenderer.invoke("log:clear"),
   checkAppUpdate: () => ipcRenderer.invoke("app:check-update"),
