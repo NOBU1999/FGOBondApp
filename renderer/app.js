@@ -2578,9 +2578,13 @@ const App = {
       );
     },
     isCnUnavailableCraft(c) {
-      // 简中服模式下，把本地识别出的“国服尚未实装”礼装从可选库/自动计算中排除
+      // 简中服模式下，把本地识别出的“国服尚未实装”礼装从可选库/自动计算中排除。
+      // ⚠️ 柱子战例外：它的资源是**冻结的一套**（从者 ≤ 所罗门、礼装 ≤ 迦勒底之人、特性读冻结表），
+      //    不随服务器/数据更新改变，所以不看「未实装」名单；否则这份名单一更新，
+      //    「迦勒底之人」这种国服确实没有、但属于终章池子末尾的礼装就会从列表里消失。
       if (!c) return false;
-      return this.serverRegion === "cn" && this.cnUnavailableCraftSet.has(Number(c.id));
+      if (this.mode === "pillar") return false;
+      return this.effectiveServerRegion === "cn" && this.cnUnavailableCraftSet.has(Number(c.id));
     },
     async setServerRegion(region) {
       const next = region === "cn" ? "cn" : "jp";
