@@ -6282,7 +6282,7 @@ const App = {
       <div class="text-muted" style="margin-top:6px">选定职阶后，只有该职阶从者参与计算；冠位从者位通过右键菜单设置。</div>
       <div class="pillar-row">
         <span class="pillar-label">冠位名单</span>
-        <button class="secondary" @click="openCrownRoster('crown')">管理冠位名单（{{ crownRosterSummary(crownServantIds, 'crown') }}）</button>
+        <button class="secondary" @click="openCrownRoster('crown')">管理冠位名单</button>
         <span class="text-muted">名单里的人放进位置时自动勾冠位，并保送进候选池</span>
       </div>
       <div v-if="crownMissingFromBox.length" class="pillar-warn">
@@ -6305,7 +6305,7 @@ const App = {
         <div class="pillar-item">
           <span class="pillar-label">冠位名单</span>
           <span class="pillar-value">
-            <button class="secondary" @click="openCrownRoster('pillar')">管理冠位名单（{{ crownRosterSummary(pillarCrownServantIds, 'pillar') }}）</button>
+            <button class="secondary" @click="openCrownRoster('pillar')">管理冠位名单</button>
           </span>
         </div>
       </div>
@@ -7253,22 +7253,28 @@ const App = {
     <div v-if="crownRosterVisible" class="modal-mask" @click.self="closeCrownRoster">
       <div class="modal-panel box-modal exclusion-modal">
         <div class="overlay-head">
-          <h2>冠位名单（普通职阶各 1 位；EX 每职阶 1 位）</h2>
+          <h2>冠位名单 · {{ crownRosterScope === 'pillar' ? '终章柱子战' : '戴冠战 / 冠位名代战' }}</h2>
           <button class="secondary" @click="closeCrownRoster">✕</button>
         </div>
-        <div class="filters">
-          <button class="secondary" :class="{ active: crownRosterScope === 'crown' }" @click="crownRosterScope = 'crown'; crownRosterError = ''">
+        <div class="crown-scope-tabs">
+          <button :class="{ active: crownRosterScope === 'crown' }" @click="crownRosterScope = 'crown'; crownRosterError = ''">
             戴冠战 / 冠位名代战
           </button>
-          <button class="secondary" :class="{ active: crownRosterScope === 'pillar' }" @click="crownRosterScope = 'pillar'; crownRosterError = ''">
+          <button :class="{ active: crownRosterScope === 'pillar' }" @click="crownRosterScope = 'pillar'; crownRosterError = ''">
             终章柱子战
           </button>
+        </div>
+        <div class="crown-scope-banner" :class="crownRosterScope">
+          {{ crownRosterScope === 'pillar'
+            ? '正在编辑：终章柱子战名单（EX 最多 ' + crownRosterExLimit('pillar') + ' 个）'
+            : '正在编辑：戴冠战 / 冠位名代战名单（EX 最多 ' + crownRosterExLimit('crown') + ' 个）' }}
+        </div>
+        <div class="filters">
           <input v-model="crownRosterKeyword" placeholder="搜索从者" />
           <span class="text-muted">{{ crownRosterSummary(crownRosterEditing(), crownRosterScope) }}</span>
         </div>
         <div class="text-muted" style="margin:4px 0 8px">
           只列你 Box 里已勾选的从者，按职阶分组。名单里的人放进队伍位置时自动勾成冠位（右键仍可取消），并保送进候选池。
-          戴冠战 / 冠位名代战的 EX 冠位最多 {{ crownRosterExLimit('crown') }} 个；终章柱子战最多 {{ crownRosterExLimit('pillar') }} 个。
         </div>
         <label class="crown-auto-row" :title="'开着：程序自己挑进队伍的名单成员也算冠位（多一个不占 Cost 的礼装位）。' + '关掉：只有你手动勾成冠位的位置才算。'">
           <input type="checkbox" :checked="crownAutoServants" @change="toggleCrownAuto" />
@@ -7280,8 +7286,10 @@ const App = {
             <div class="crown-group-head">
               <span class="crown-group-name">{{ g.label }}</span>
               <span v-if="g.extra" class="tag">EX</span>
-              <span v-if="g.pickedName" class="crown-group-picked">冠位：{{ g.pickedName }}</span>
-              <span v-else class="crown-group-empty">未选</span>
+              <span class="crown-group-status">
+                <span v-if="g.pickedName" class="crown-group-picked">冠位：{{ g.pickedName }}</span>
+                <span v-else class="crown-group-empty">未选</span>
+              </span>
             </div>
             <div class="exclusion-grid crown-group-grid">
               <div

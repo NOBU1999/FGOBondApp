@@ -1598,6 +1598,41 @@ label.team-config-check {
   padding-right: 2px;
 }
 .crown-group + .crown-group { margin-top: 10px; }
+/* 名单弹窗：页签 + 当前名单标识（2026-12-06：用户要求一眼看出在编辑哪份名单） */
+.crown-scope-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+.crown-scope-tabs button {
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+.crown-scope-tabs button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 0 0 2px rgba(122, 162, 247, 0.35);
+}
+.crown-scope-banner {
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid rgba(122, 162, 247, 0.5);
+  background: rgba(122, 162, 247, 0.14);
+  color: var(--text);
+}
+.crown-scope-banner.pillar {
+  border-color: rgba(255, 183, 77, 0.55);
+  background: rgba(255, 183, 77, 0.14);
+}
 .crown-group-head {
   display: flex;
   align-items: baseline;
@@ -1606,6 +1641,7 @@ label.team-config-check {
   border-bottom: 1px solid rgba(128, 128, 128, 0.25);
   margin-bottom: 6px;
 }
+.crown-group-status { margin-left: auto; font-size: 12px; }
 .crown-group-name {
   font-size: 13px;
   font-weight: 600;
