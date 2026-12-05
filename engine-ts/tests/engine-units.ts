@@ -1361,6 +1361,58 @@ check(
   require_(Object.keys(pillar.servants.get(2801200)?.traits ?? {}).length > 0, "所罗门在冻结表里应有特性");
 });
 
+// ---------------- 终章柱子战：从者/礼装也读冻结快照（2026-12-05） ----------------
+check(
+  "pillar_resources_frozen",
+  "柱子战：从者/礼装读 pillar_servants / pillar_crafts 冻结快照（不随数据更新）",
+)(async () => {
+  const p = DB_CANDIDATES.find((x) => fs.existsSync(x));
+  if (!p) throw new Skip("本地没有 db/game.db");
+  const db = new DatabaseSync(p, { readOnly: true });
+  let servantCount = 0;
+  let craftCount = 0;
+  let liveCraftCount = 0;
+  let outOfRangeId: number | null = null;
+  let lateCraftId: number | null = null;
+  try {
+    try {
+      servantCount = Number(db.prepare("SELECT COUNT(*) AS c FROM pillar_servants").get()["c"]);
+      craftCount = Number(db.prepare("SELECT COUNT(*) AS c FROM pillar_crafts").get()["c"]);
+      liveCraftCount = Number(db.prepare("SELECT COUNT(*) AS c FROM crafts").get()["c"]);
+    } catch {
+      throw new Skip("本地库还没有 pillar_servants / pillar_crafts（先跑 scripts/make_pillar_snapshot.cjs）");
+    }
+    if (!servantCount || !craftCount) throw new Skip("冻结快照是空的，跳过");
+    const row = db
+      .prepare("SELECT id FROM servants WHERE collection_no > 459 AND collection_no > 0 ORDER BY collection_no LIMIT 1")
+      .get();
+    outOfRangeId = row ? Number(row["id"]) : null;
+    const craftRow = db
+      .prepare("SELECT id FROM crafts WHERE collection_no > 2509 ORDER BY collection_no LIMIT 1")
+      .get();
+    lateCraftId = craftRow ? Number(craftRow["id"]) : null;
+  } finally {
+    db.close();
+  }
+  const jp = await loadContext(p, "jp", false);
+  const pillar = await loadContext(p, "jp", true);
+  require_(pillar.servants.size === servantCount, `柱子战从者数应等于快照（${pillar.servants.size} vs ${servantCount}）`);
+  // 引擎会额外补通用礼装替身（id ≤ 0），所以比的是「相对主表少了多少张」
+  require_(
+    jp.crafts.size - pillar.crafts.size === liveCraftCount - craftCount,
+    `柱子战礼装数应比主表少 ${liveCraftCount - craftCount} 张（实际少 ${jp.crafts.size - pillar.crafts.size}）`,
+  );
+  require_(jp.servants.size > pillar.servants.size, "主表从者数应多于冻结快照");
+  if (outOfRangeId !== null) {
+    require_(!pillar.servants.has(outOfRangeId), `编号 > 459 的从者不该进柱子战（${outOfRangeId}）`);
+    require_(jp.servants.has(outOfRangeId), `编号 > 459 的从者在主表里应当存在（${outOfRangeId}）`);
+  }
+  if (lateCraftId !== null) {
+    require_(!pillar.crafts.has(lateCraftId), `编号 > 2509 的礼装不该进柱子战（${lateCraftId}）`);
+    require_(jp.crafts.has(lateCraftId), `编号 > 2509 的礼装在主表里应当存在（${lateCraftId}）`);
+  }
+});
+
 export { CHECKS };
 
 const isMain =

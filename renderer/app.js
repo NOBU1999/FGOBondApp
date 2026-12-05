@@ -386,6 +386,9 @@ const App = {
       crownServantIds: [],
       // 终章柱子战单独一张冠位名单（EX 只有 2 格；与戴冠战那份互不覆盖）
       pillarCrownServantIds: [],
+      // 主表 / 柱子战冻结快照两份数据源（2026-12-05）；切模式时在两者之间换
+      liveData: null,
+      pillarData: null,
       // 名单弹窗正在编辑哪一份：crown（戴冠战 / 冠位名代战）| pillar（终章柱子战）
       crownRosterScope: "crown",
       // 名单成员被程序自动挑进队伍时也算冠位（2026-11-01，见任务文档 §10.11）。默认开，可关。
@@ -899,12 +902,12 @@ const App = {
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
       this.pillarCrownServantIds = (pillarCrown && pillarCrown.servants) || [];
-      this.servants = servants;
-      this.bondCrafts = bondCrafts;
+      // 主表那份留底；柱子战模式下换成冻结快照（见 applyModeDataSource）
       this.customCrafts = customCrafts || [];
-      this.allCrafts = [...(allCrafts || []), ...(customCrafts || []).map((c) => this.customToCraft(c))];
+      this.liveData = { servants: servants || [], bondCrafts: bondCrafts || [], allCrafts: allCrafts || [] };
+      await this.applyModeDataSource();
       this.presets = presets || [];
-      this.otherCrafts = (allCrafts || []).filter((c) => c.craftType === "other");
+      this.otherCrafts = (this.allCrafts || []).filter((c) => c.craftType === "other");
 
       this.applyBoxRows(userBox);
 
@@ -3835,11 +3838,10 @@ const App = {
       this.cnUnavailableServantIds = (info && info.cnUnavailableServantIds) || [];
       this.genericParticipatingCraftIds = (info && info.genericParticipatingCraftIds) || this.genericParticipatingCraftIds || [];
       this.nonParticipatingCraftIds = (info && info.nonParticipatingCraftIds) || this.nonParticipatingCraftIds || [];
-      this.servants = servants || [];
-      this.bondCrafts = bondCrafts || [];
       this.customCrafts = customCrafts || [];
-      this.allCrafts = [...(allCrafts || []), ...(customCrafts || []).map((c) => this.customToCraft(c))];
-      this.otherCrafts = (allCrafts || []).filter((c) => c.craftType === "other");
+      this.liveData = { servants: servants || [], bondCrafts: bondCrafts || [], allCrafts: allCrafts || [] };
+      await this.applyModeDataSource();
+      this.otherCrafts = (this.allCrafts || []).filter((c) => c.craftType === "other");
       this.costumeNames = costumeNames || {};
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
@@ -4036,11 +4038,47 @@ const App = {
       slot.isCrown = !slot.isCrown;
       if (!slot.isCrown) slot.secondCraftId = null;
     },
+    // ---- 终章柱子战：冻结快照数据源（2026-12-05） ----
+    /**
+     * 取柱子战那份冻结快照（从者池 + 礼装池，连数值/效果一起冻结，不随「更新数据」变化）。
+     * 老宿主没有这两个方法时退回主表，行为与加冻结之前一致。
+     */
+    async ensurePillarData() {
+      if (this.pillarData) return this.pillarData;
+      try {
+        const [servants, crafts] = await Promise.all([
+          window.fgo.listPillarServants(),
+          window.fgo.listPillarCrafts(false),
+        ]);
+        const list = crafts || [];
+        this.pillarData = {
+          servants: servants || [],
+          bondCrafts: list.filter((c) => c.isBondCe),
+          allCrafts: list,
+        };
+      } catch (_) {
+        this.pillarData = null;
+      }
+      return this.pillarData;
+    },
+    /** 按当前模式把「从者 / 礼装」换成主表或柱子战快照（自定义礼装两边都拼上） */
+    async applyModeDataSource() {
+      if (this.mode === "pillar") await this.ensurePillarData();
+      const src = (this.mode === "pillar" && this.pillarData) || this.liveData;
+      if (!src) return;
+      this.servants = src.servants || [];
+      this.bondCrafts = src.bondCrafts || [];
+      const builtin = src.allCrafts || [];
+      this.allCrafts = [...builtin, ...(this.customCrafts || []).map((c) => this.customToCraft(c))];
+      this.otherCrafts = this.allCrafts.filter((c) => c.craftType === "other");
+    },
     async switchMode(mode) {
       if (this.mode === mode) return;
       // 先把当前模式的编队记下来（v0.3.8 编队记忆），再切到目标模式
       await this.saveTeamMemoryForCurrentMode();
       this.mode = mode;
+      // 柱子战有自己的冻结数据源（2026-12-05）：切进来换快照，切出去换回主表
+      await this.applyModeDataSource();
       // 切模式清空结果（设置里可关；默认开 = 老行为）
       if (this.resultSettings.clearResultsOnModeSwitch !== false) {
         this.results = [];
@@ -5206,7 +5244,10 @@ const App = {
           window.fgo.saveCustomCrafts(plainClone(this.customCrafts || [])),
         ]);
         this.customCrafts = saved || [];
-        this.allCrafts = [...(builtinAll || []), ...(saved || []).map((c) => this.customToCraft(c))];
+      this.allCrafts = [
+        ...((this.mode === "pillar" && this.pillarData ? this.pillarData.allCrafts : builtinAll) || []),
+        ...(saved || []).map((c) => this.customToCraft(c)),
+      ];
       } catch (err) {
         alert("保存自定义礼装失败：" + (err && err.message ? err.message : String(err)));
         throw err;

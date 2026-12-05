@@ -133,5 +133,65 @@ export function createStaticDataDomain({ sql }) {
     return rows;
   }
 
-  return { listServants, getCostumeNames, getServant, getStageTraits, getAllStageTraits, listCrafts };
+  // -------------------------------------------------------------------------
+  // 终章柱子战：**冻结快照**（pillar_servants / pillar_crafts）
+  // 2026-12-05：柱子战的从者与礼装连数值一起冻结成独立表，入库后不再随「更新数据」变化。
+  // 老库没有这两张表时退回主表，行为与加表之前一致。
+  // -------------------------------------------------------------------------
+  function pillarTableExists(table) {
+    return Boolean(
+      sql.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table])
+    );
+  }
+
+  function listPillarServants() {
+    const table = pillarTableExists("pillar_servants") ? "pillar_servants" : "servants";
+    const rows = sql.all(
+      `SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type FROM ${table} WHERE collection_no > 0 ORDER BY collection_no`
+    );
+    // 灵衣列表跟特性快照走（冻结），没有快照表时退回主表
+    const costumeTable = pillarTableExists("pillar_costume_traits")
+      ? "pillar_costume_traits"
+      : "servant_costume_traits";
+    let costumeRows = [];
+    try {
+      costumeRows = sql.all(
+        `SELECT DISTINCT servant_id AS servantId, costume_id AS costumeId FROM ${costumeTable} ORDER BY servant_id, costume_id`
+      );
+    } catch (_) {
+      costumeRows = [];
+    }
+    const costumeMap = {};
+    for (const r of costumeRows) {
+      if (!costumeMap[r.servantId]) costumeMap[r.servantId] = [];
+      costumeMap[r.servantId].push(r.costumeId);
+    }
+    for (const r of rows) {
+      r.costumes = costumeMap[r.id] || [];
+    }
+    return rows;
+  }
+
+  function listPillarCrafts(bondOnly = false) {
+    const table = pillarTableExists("pillar_crafts") ? "pillar_crafts" : "crafts";
+    const where = bondOnly ? "WHERE is_bond_ce = 1" : "";
+    const rows = sql.all(
+      `SELECT id, collection_no AS collectionNo, name, cost, rarity, bonus_type AS bonusType, bonus_value AS bonusValue, support_bonus AS supportBonus, trigger_traits_json AS triggerTraitsJson, detail, is_bond_ce AS isBondCe, is_event_limited AS isEventLimited FROM ${table} ${where} ORDER BY collection_no`
+    );
+    for (const r of rows) {
+      r.craftType = r.isBondCe ? "bond" : "other";
+    }
+    return rows;
+  }
+
+  return {
+    listServants,
+    getCostumeNames,
+    getServant,
+    getStageTraits,
+    getAllStageTraits,
+    listCrafts,
+    listPillarServants,
+    listPillarCrafts,
+  };
 }

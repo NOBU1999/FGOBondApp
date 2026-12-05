@@ -96,6 +96,11 @@ export function createDataBridge({ domain, platform = {} }) {
     listCustomCrafts: () => customCrafts.listCustomCrafts(),
     saveCustomCrafts: (items) => customCrafts.saveCustomCrafts(items || []),
 
+    // ---------------- 终章柱子战冻结快照（2026-12-05） ----------------
+    // 柱子战的从者/礼装连数值一起冻结：旧库没有快照表时内部退回主表
+    listPillarServants: () => staticData.listPillarServants(),
+    listPillarCrafts: (bondOnly) => staticData.listPillarCrafts(Boolean(bondOnly)),
+
     // ---------------- 队伍预设 ----------------
     listUserTeams: () => teams.listUserTeams(),
     saveUserTeam: (team) => teams.saveUserTeam(team),

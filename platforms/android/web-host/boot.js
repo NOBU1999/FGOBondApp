@@ -42,6 +42,8 @@
     "savePillarCrownServants",
     "listCustomCrafts",
     "saveCustomCrafts",
+    "listPillarServants",
+    "listPillarCrafts",
     "listUserTeams",
     "saveUserTeam",
     "renameUserTeam",

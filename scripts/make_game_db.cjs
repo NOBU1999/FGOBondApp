@@ -218,6 +218,23 @@ try {
     db.exec("ROLLBACK");
     throw err;
   }
+  // 柱子战冻结快照（2026-12-05）：从 data/pillar_frozen.db 原样拷进随包静态库。
+  // 这份快照只由 scripts/make_pillar_snapshot.cjs 生成一次，之后不随「更新数据」变化。
+  const frozenPath = path.resolve(ROOT, "data", "pillar_frozen.db");
+  if (fs.existsSync(frozenPath)) {
+    db.exec(`ATTACH DATABASE '${frozenPath.replace(/'/g, "''")}' AS frozen`);
+    try {
+      for (const t of ["pillar_servants", "pillar_crafts"]) {
+        db.exec(`DROP TABLE IF EXISTS main.${t}`);
+        db.exec(`CREATE TABLE main.${t} AS SELECT * FROM frozen.${t}`);
+      }
+    } finally {
+      db.exec("DETACH DATABASE frozen");
+    }
+    console.log("  柱子战冻结快照：已并入（pillar_servants / pillar_crafts）");
+  } else {
+    console.warn("  柱子战冻结快照：data/pillar_frozen.db 不存在 ⇒ 柱子战会退回主表（先跑 make_pillar_snapshot.cjs）");
+  }
   // 静态指纹按落盘结果重算，避免与开发库不一致
   db.prepare("INSERT OR REPLACE INTO app_meta(key, value) VALUES('static_revision', ?)")
     .run(staticDataRevision(db));

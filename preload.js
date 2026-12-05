@@ -38,6 +38,8 @@ const DATA_METHODS = [
   "savePillarCrownServants",
   "listCustomCrafts",
   "saveCustomCrafts",
+  "listPillarServants",
+  "listPillarCrafts",
   "listUserTeams",
   "saveUserTeam",
   "renameUserTeam",

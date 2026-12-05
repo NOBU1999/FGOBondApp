@@ -261,9 +261,20 @@ export function withCustomCrafts(ctx: DataContext, defs: CustomCraftDef[] | null
 // ---------------------------------------------------------------------------
 // 载入
 // ---------------------------------------------------------------------------
-function loadAllServants(db: any): Map<number, ServantInfo> {
+function loadAllServants(db: any, pillar = false): Map<number, ServantInfo> {
+  // 终章柱子战：读冻结快照 pillar_servants（连数值一起冻结，不随数据更新变化）；
+  // 老库没有这张表时退回主表，行为与加表之前一致。
+  let table = "servants";
+  if (pillar) {
+    try {
+      const hit = allRows(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='pillar_servants'");
+      if (hit.length) table = "pillar_servants";
+    } catch {
+      table = "servants";
+    }
+  }
   const out = new Map<number, ServantInfo>();
-  for (const r of allRows(db, "SELECT id, name, class, cost, rarity FROM servants")) {
+  for (const r of allRows(db, `SELECT id, name, class, cost, rarity FROM ${table}`)) {
     const id = Number(r["id"]);
     out.set(
       id,
@@ -407,9 +418,19 @@ function formatG(x: number): string {
   return String(Number(x.toPrecision(6)));
 }
 
-function loadAllCrafts(db: any): Map<number, CraftInfo> {
+function loadAllCrafts(db: any, pillar = false): Map<number, CraftInfo> {
+  // 终章柱子战：读冻结快照 pillar_crafts；老库没有则退回主表
+  let craftTable = "crafts";
+  if (pillar) {
+    try {
+      const hit = allRows(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='pillar_crafts'");
+      if (hit.length) craftTable = "pillar_crafts";
+    } catch {
+      craftTable = "crafts";
+    }
+  }
   const out = new Map<number, CraftInfo>();
-  for (const r of allRows(db, "SELECT * FROM crafts")) {
+  for (const r of allRows(db, `SELECT * FROM ${craftTable}`)) {
     const trigger = cleanTriggerGroups(
       r["trigger_traits_json"] ? JSON.parse(r["trigger_traits_json"]) : [],
     );
@@ -540,12 +561,12 @@ async function loadContextOnce(
   const db = await openDatabase(dbPath);
   try {
     note("加载阶段：读取从者…");
-    const servants = loadAllServants(db);
+    const servants = loadAllServants(db, pillarMode);
     note("加载阶段：读取特性表…");
     const traits = loadAllTraits(db, region, pillarMode);
     for (const [sid, info] of servants) info.traits = traits.get(sid) ?? {};
     note("加载阶段：读取礼装…");
-    const crafts = loadAllCrafts(db);
+    const crafts = loadAllCrafts(db, pillarMode);
     const unavailable = loadUnavailableServantIds(db, region);
     note(`加载完成：从者 ${servants.size} 人 / 礼装 ${crafts.size} 张`);
 

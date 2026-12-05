@@ -44,6 +44,9 @@ export const STATIC_TABLES = [
   // 终章柱子战的冻结特性表：跟着活动走、内容永久固定，属于静态数据
   "pillar_costume_traits",
   "pillar_stage_traits",
+  // 终章柱子战的冻结从者/礼装快照（2026-12-05）：连数值一起冻结，不随「更新数据」变化
+  "pillar_servants",
+  "pillar_crafts",
 ];
 
 /**
