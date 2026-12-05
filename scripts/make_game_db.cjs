@@ -220,18 +220,21 @@ try {
   }
   // 柱子战冻结快照（2026-12-05）：从 data/pillar_frozen.db 原样拷进随包静态库。
   // 这份快照只由 scripts/make_pillar_snapshot.cjs 生成一次，之后不随「更新数据」变化。
+  // 2026-12-06 起整套数据（从者/礼装/阶段特性/灵衣特性）都取自简中服。
   const frozenPath = path.resolve(ROOT, "data", "pillar_frozen.db");
   if (fs.existsSync(frozenPath)) {
     db.exec(`ATTACH DATABASE '${frozenPath.replace(/'/g, "''")}' AS frozen`);
     try {
-      for (const t of ["pillar_servants", "pillar_crafts"]) {
+      for (const t of ["pillar_servants", "pillar_crafts", "pillar_stage_traits", "pillar_costume_traits"]) {
         db.exec(`DROP TABLE IF EXISTS main.${t}`);
         db.exec(`CREATE TABLE main.${t} AS SELECT * FROM frozen.${t}`);
       }
     } finally {
       db.exec("DETACH DATABASE frozen");
     }
-    console.log("  柱子战冻结快照：已并入（pillar_servants / pillar_crafts）");
+    console.log(
+      "  柱子战冻结快照：已并入（pillar_servants / pillar_crafts / pillar_stage_traits / pillar_costume_traits）",
+    );
   } else {
     console.warn("  柱子战冻结快照：data/pillar_frozen.db 不存在 ⇒ 柱子战会退回主表（先跑 make_pillar_snapshot.cjs）");
   }

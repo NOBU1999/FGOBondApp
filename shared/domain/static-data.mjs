@@ -48,7 +48,7 @@ export function createStaticDataDomain({ sql }) {
   /**
    * 特性表选择器。
    * - `"jp"`：主表；`"cn"`：国服表（缺行回退主表）；`"pillar"`：终章柱子战的**冻结表**
-   *   （国服特性的一次性快照 + 所罗门，入库后不随数据更新变化；老库没有该表时退回国服）。
+   *   （简中服特性的一次性快照，2026-12-06 重新冻结；入库后不随数据更新变化；老库没有该表时退回国服）。
    */
   function traitTables(region) {
     if (region === "pillar") {

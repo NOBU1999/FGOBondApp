@@ -597,14 +597,14 @@ const App = {
       return new Set((this.cnUnavailableServantIds || []).map(Number));
     },
     /**
-     * 资源侧口径：柱子战不看服务器（资源由本页按「所罗门 / 迦勒底之人」裁面固定），
-     * 且要传 `jp` 给引擎——否则国服「未实装」名单里的所罗门会被剔掉。
+     * 资源侧口径：柱子战不看服务器（资源用随包那份**简中服冻结快照**，按「所罗门 / 迦勒底之人」裁面），
+     * 且要传 `jp` 给引擎——否则简中服「未实装」名单里的所罗门会被剔掉。
      */
     effectiveServerRegion() {
       return this.mode === "pillar" ? "jp" : this.serverRegion;
     },
     /**
-     * 特性侧口径：柱子战读那张**冻结的国服特性表**（`pillar`），
+     * 特性侧口径：柱子战读那张**简中服冻结特性表**（`pillar`），
      * 与数据更新脱钩；其余模式跟服务器走。
      */
     traitServerRegion() {

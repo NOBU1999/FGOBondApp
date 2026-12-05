@@ -296,7 +296,8 @@ function loadAllTraits(
   pillar = false,
 ): Map<number, Record<string, Set<string>>> {
   // 终章柱子战：读「冻结表」（pillar_stage_traits / pillar_costume_traits）。
-  // 那张表是国服特性的一次性快照 + 所罗门（国服表里没有），入库后不再随数据更新变化。
+  // 那张表是简中服特性的一次性快照（2026-12-06 重新冻结，此前是"国服快照 + 所罗门"），
+  // 入库后不再随数据更新变化。
   if (pillar) {
     try {
       return loadTraitTables(db, "pillar_stage_traits", "pillar_costume_traits");
@@ -516,10 +517,11 @@ const SYNTHETIC_OTHER: Synthetic[] = [
 /**
  * 载入计算上下文。
  *
- * `pillarMode`（终章柱子战）：阶段/灵衣特性改读**冻结表** `pillar_stage_traits` /
- * `pillar_costume_traits`（国服特性的一次性快照 + 所罗门），不随数据更新变化。
+ * `pillarMode`（终章柱子战）：从者/礼装与阶段/灵衣特性全部读**冻结表**（`pillar_servants` /
+ * `pillar_crafts` / `pillar_stage_traits` / `pillar_costume_traits`）——2026-12-06 起整套以简中服为准，
+ * 不随数据更新变化。
  * 服务器可用性（`serverRegion`）仍按请求来 —— 柱子战由界面传 `jp`，
- * 这样国服「未实装」名单里的所罗门不会被剔掉。
+ * 这样简中服「未实装」名单里的所罗门不会被剔掉。
  */
 export async function loadContext(
   dbPath: string,

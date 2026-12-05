@@ -1337,7 +1337,7 @@ check(
 // ---------------- 终章柱子战：特性读冻结表（2026-11-24） ----------------
 check(
   "pillar_traits_frozen",
-  "柱子战：阶段/灵衣特性读 pillar_* 冻结表（国服快照 + 所罗门），不随数据更新",
+  "柱子战：阶段/灵衣特性读 pillar_* 冻结表（简中服快照），不随数据更新",
 )(async () => {
   const p = DB_CANDIDATES.find((x) => fs.existsSync(x));
   if (!p) throw new Skip("本地没有 db/game.db（或老布局的 fgo_data.db）");
@@ -1357,7 +1357,7 @@ check(
   // 104700 的灵衣国服还没上 ⇒ 日服带 hasCostume，柱子战（冻结的国服快照）不该带
   if (!traitsOf(jp, 104700).has("hasCostume")) throw new Skip("本地数据里 104700 没有灵衣差异，跳过");
   require_(!traitsOf(pillar, 104700).has("hasCostume"), "柱子战应按冻结的国服特性（不该有 hasCostume）");
-  // 所罗门国服表里没有 ⇒ 冻结表里从日服补进来的，特性不能是空
+  // 所罗门是快照里编号最大的从者（简中服 2026-12 已实装），特性不能是空
   require_(Object.keys(pillar.servants.get(2801200)?.traits ?? {}).length > 0, "所罗门在冻结表里应有特性");
 });
 
