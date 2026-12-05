@@ -7264,11 +7264,6 @@ const App = {
             终章柱子战
           </button>
         </div>
-        <div class="crown-scope-banner" :class="crownRosterScope">
-          {{ crownRosterScope === 'pillar'
-            ? '正在编辑：终章柱子战名单（EX 最多 ' + crownRosterExLimit('pillar') + ' 个）'
-            : '正在编辑：戴冠战 / 冠位名代战名单（EX 最多 ' + crownRosterExLimit('crown') + ' 个）' }}
-        </div>
         <div class="filters">
           <input v-model="crownRosterKeyword" placeholder="搜索从者" />
           <span class="text-muted">{{ crownRosterSummary(crownRosterEditing(), crownRosterScope) }}</span>

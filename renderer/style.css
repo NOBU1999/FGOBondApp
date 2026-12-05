@@ -1620,19 +1620,6 @@ label.team-config-check {
   font-weight: 700;
   box-shadow: 0 0 0 2px rgba(122, 162, 247, 0.35);
 }
-.crown-scope-banner {
-  padding: 7px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid rgba(122, 162, 247, 0.5);
-  background: rgba(122, 162, 247, 0.14);
-  color: var(--text);
-}
-.crown-scope-banner.pillar {
-  border-color: rgba(255, 183, 77, 0.55);
-  background: rgba(255, 183, 77, 0.14);
-}
 .crown-group-head {
   display: flex;
   align-items: baseline;
