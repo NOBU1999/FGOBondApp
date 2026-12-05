@@ -47,7 +47,7 @@ const CROWN_CLASS_FILTERS = [
   { value: "berserker", label: "狂" },
   { value: "ex1", label: "EX1（尺仇月盾）" },
   { value: "ex2", label: "EX2（他批降兽）" },
-  { value: "exall", label: "全EX（EX1+EX2）" },
+  { value: "exall", label: "冠位名代战" },
 ];
 
 const CROWN_CLASS_GROUPS = {
@@ -75,6 +75,36 @@ const CROWN_CLASS_GROUPS = {
     "unBeastOlgaMarie",
   ],
 };
+
+// ---------------------------------------------------------------------------
+// 冠位名额（名单）：2026-12-05 起和「组」脱钩，改成按**单个职阶**
+// - 7 个普通职阶各 1 格
+// - Extra 8 个职阶各 1 格；其中 beast / beastEresh / unBeast 在界面口径上合并成一个「兽」
+// - EX 合计上限：戴冠战 / 冠位名代战 = 4（日服冠位名代战通关后扩到 4 枠）；终章柱子战 = 2
+// ---------------------------------------------------------------------------
+const CROWN_SLOTS = [
+  { key: "saber", label: "剑", classes: ["saber"] },
+  { key: "archer", label: "弓", classes: ["archer"] },
+  { key: "lancer", label: "枪", classes: ["lancer"] },
+  { key: "rider", label: "骑", classes: ["rider"] },
+  { key: "caster", label: "术", classes: ["caster"] },
+  { key: "assassin", label: "杀", classes: ["assassin"] },
+  { key: "berserker", label: "狂", classes: ["berserker"] },
+];
+
+const CROWN_EX_SLOTS = [
+  { key: "ruler", label: "尺（Ruler）", classes: ["ruler"] },
+  { key: "avenger", label: "仇（Avenger）", classes: ["avenger"] },
+  { key: "moonCancer", label: "月（MoonCancer）", classes: ["moonCancer"] },
+  { key: "shielder", label: "盾（Shielder）", classes: ["shielder"] },
+  { key: "alterEgo", label: "他（AlterEgo）", classes: ["alterEgo"] },
+  { key: "foreigner", label: "降（Foreigner）", classes: ["foreigner"] },
+  { key: "pretender", label: "批（Pretender）", classes: ["pretender"] },
+  { key: "beast", label: "兽（Beast）", classes: ["beast", "beastEresh", "unBeastOlgaMarie"] },
+];
+
+/** EX 冠位名额上限：crown = 戴冠战 / 冠位名代战；pillar = 终章柱子战 */
+const CROWN_EX_LIMIT = { crown: 4, pillar: 2 };
 
 function formatBondNumber(v) {
   const n = Number(v || 0);
@@ -354,6 +384,10 @@ const App = {
       crownClass: "all",
       // 冠位名单（账号级）：默认冠位 + 保送进池 + 一致性提示，见 任务-终章柱子战牵绊加成.md §9.4
       crownServantIds: [],
+      // 终章柱子战单独一张冠位名单（EX 只有 2 格；与戴冠战那份互不覆盖）
+      pillarCrownServantIds: [],
+      // 名单弹窗正在编辑哪一份：crown（戴冠战 / 冠位名代战）| pillar（终章柱子战）
+      crownRosterScope: "crown",
       // 名单成员被程序自动挑进队伍时也算冠位（2026-11-01，见任务文档 §10.11）。默认开，可关。
       crownAutoServants: (() => {
         try {
@@ -538,10 +572,10 @@ const App = {
     mashInTeam() {
       return (this.slots || []).some((s) => !s.isSupport && Number(s.servantId) === 800100);
     },
-    /** 冠位名单里但当前 Box 没勾的从者（一致性提示用；只在柱状/冠位模式下有意义） */
+    /** 冠位名单里但当前 Box 没勾的从者（一致性提示用；只看当前模式对应的那份名单） */
     crownMissingFromBox() {
       const out = [];
-      for (const id of this.crownServantIds || []) {
+      for (const id of this.crownRosterForMode(this.mode)) {
         const b = this.box && this.box[id];
         if (!b || !b.checked) {
           const s = this.servantMap && this.servantMap[id];
@@ -838,7 +872,7 @@ const App = {
     // 系统原生下拉框（<select>）在 Electron 上偶发"弹不出来"→ 换成界面内浮层（见 installSelectShim）
     this.installSelectShim();
     try {
-      const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, exclusions, accountInfo, crown] = await Promise.all([
+      const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, exclusions, accountInfo, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
         window.fgo.listServants(),
         window.fgo.listBondCrafts(),
@@ -850,6 +884,7 @@ const App = {
         window.fgo.getExclusions(),
         window.fgo.listAccounts(),
         window.fgo.getCrownServants(),
+        window.fgo.getPillarCrownServants(),
       ]);
       this.info = info;
       this.accounts = (accountInfo && accountInfo.accounts) || [];
@@ -863,6 +898,7 @@ const App = {
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
+      this.pillarCrownServantIds = (pillarCrown && pillarCrown.servants) || [];
       this.servants = servants;
       this.bondCrafts = bondCrafts;
       this.customCrafts = customCrafts || [];
@@ -1384,7 +1420,11 @@ const App = {
     },
     /** 当前模式的文字名（反馈摘要 / 预设标签 / 界面提示共用一处） */
     modeText() {
-      if (this.mode === "crown") return `戴冠战(${this.crownClass})`;
+      if (this.mode === "crown") {
+        // 显示筛选的中文名而不是内部值（exall 现在叫「冠位名代战」）
+        const found = CROWN_CLASS_FILTERS.find((o) => o.value === this.crownClass);
+        return `戴冠战(${found ? found.label : "不限职阶"})`;
+      }
       if (this.mode === "pillar") {
         // +20% 是按"队里有玛修"自动给的，不需要用户选，所以这里只报状态
         const has = typeof this.mashInTeam === "boolean" ? this.mashInTeam : false;
@@ -2283,7 +2323,9 @@ const App = {
         lines.push(`固定礼装：${fixedCraftTexts.join("、") || "无"}`);
         lines.push(`助战：${supportSlot && supportSlot.servantId ? (this.servantMap[supportSlot.servantId]?.name || supportSlot.servantId) : "自动"}${supportSlot && supportSlot.craftId ? `｜礼装：${this.craftById(supportSlot.craftId)?.name || supportSlot.craftId}` : ""}`);
         lines.push(`冠位位：${crownTexts.join("、") || "无"}`);
-        lines.push(`冠位名单：${(this.crownServantIds || []).length ? this.crownServantIds.map((id) => this.servantMap[id]?.name || id).join("、") : "无"}（${this.crownModeOn ? "参与保送" : "本模式不参与"}）`);
+        const modeRoster = this.crownRosterForMode(this.mode);
+        lines.push(`冠位名单：${modeRoster.length ? modeRoster.map((id) => this.servantMap[id]?.name || id).join("、") : "无"}（${this.crownModeOn ? "参与保送" : "本模式不参与"}）`);
+        lines.push(`冠位名单名额：${this.crownRosterSummaryForMode()}`);
         lines.push(`排除从者：${excludedServants.length ? excludedServants.map((id) => this.servantMap[id]?.name || id).join("、") : "无"}`);
         lines.push(`排除礼装：${excludedCrafts.length ? excludedCrafts.map((id) => this.craftById(id)?.name || id).join("、") : "无"}`);
         lines.push(`助战排除礼装：${supportExcluded.length ? supportExcluded.map((id) => this.craftById(id)?.name || id).join("、") : "无"}`);
@@ -3392,15 +3434,17 @@ const App = {
       }
     },
     async loadActiveAccountData() {
-      const [userBox, exclusions, crown] = await Promise.all([
+      const [userBox, exclusions, crown, pillarCrown] = await Promise.all([
         window.fgo.getUserBox(this.activeAccountId),
         window.fgo.getExclusions(this.activeAccountId),
         window.fgo.getCrownServants(this.activeAccountId),
+        window.fgo.getPillarCrownServants(this.activeAccountId),
       ]);
       this.applyBoxRows(userBox);
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
+      this.pillarCrownServantIds = (pillarCrown && pillarCrown.servants) || [];
     },
     async createAccount() {
       if (this.accountBusy) return;
@@ -3773,7 +3817,7 @@ const App = {
       this.applyBoxRows(userBox);
     },
     async reloadAllData() {
-      const [info, servants, bondCrafts, allCrafts, customCrafts, costumeNames, exclusions, eventBonuses, crown] = await Promise.all([
+      const [info, servants, bondCrafts, allCrafts, customCrafts, costumeNames, exclusions, eventBonuses, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
         window.fgo.listServants(),
         window.fgo.listBondCrafts(),
@@ -3783,6 +3827,7 @@ const App = {
         window.fgo.getExclusions(this.activeAccountId),
         window.fgo.getEventBondBonuses(),
         window.fgo.getCrownServants(this.activeAccountId),
+        window.fgo.getPillarCrownServants(this.activeAccountId),
       ]);
       this.info = info || this.info;
       this.serverRegion = (info && info.serverRegion) || this.serverRegion || "jp";
@@ -3799,6 +3844,7 @@ const App = {
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
+      this.pillarCrownServantIds = (pillarCrown && pillarCrown.servants) || [];
       this.eventBondBonuses = eventBonuses || [];
       await this.reloadBoxFromServer();
       this.refreshAccounts();
@@ -4024,10 +4070,10 @@ const App = {
         }
       }
     },
-    /** 把冠位名单里的人所在的位置补成"冠位位"（不动助战位、不动空格） */
+    /** 把当前模式冠位名单里的人所在的位置补成"冠位位"（不动助战位、不动空格） */
     applyRosterCrowns() {
       if (!this.crownModeOn) return;
-      const roster = new Set((this.crownServantIds || []).map(Number));
+      const roster = new Set(this.crownRosterForMode(this.mode).map(Number));
       if (!roster.size) return;
       let changed = 0;
       this.slots.forEach((slot) => {
@@ -4048,7 +4094,7 @@ const App = {
      */
     crownGapMembers(result) {
       if (!this.crownModeOn) return [];
-      const roster = new Set((this.crownServantIds || []).map(Number));
+      const roster = new Set(this.crownRosterForMode(this.mode).map(Number));
       if (!roster.size) return [];
       const team = this.displayedResultTeam(result) || [];
       return team.filter((m) => m && !m.isSupport && roster.has(Number(m.servantId)) && !m.isCrown);
@@ -4095,7 +4141,8 @@ const App = {
       });
       await this.calculate();
     },
-    openCrownRoster() {
+    openCrownRoster(scope) {
+      this.crownRosterScope = scope === "pillar" ? "pillar" : "crown";
       this.crownRosterKeyword = "";
       this.crownRosterError = "";
       this.crownRosterVisible = true;
@@ -4104,9 +4151,9 @@ const App = {
       this.crownRosterVisible = false;
       this.crownRosterError = "";
     },
-    /** 该从者是否在冠位名单里（判定用） */
+    /** 该从者是否在当前模式的冠位名单里（判定用） */
     isCrownServant(id) {
-      return (this.crownServantIds || []).some((x) => Number(x) === Number(id));
+      return this.crownRosterForMode(this.mode).some((x) => Number(x) === Number(id));
     },
     /**
      * 「名单成员自动算冠位」开关（2026-11-01）：开着时，程序自己挑进队伍的名单成员也吃第二个礼装位。
@@ -4141,22 +4188,67 @@ const App = {
       const ov = boxEntry ? boxEntry.costOverride : null;
       return ov === null || ov === undefined ? null : Number(ov);
     },
-    /** 该从者占的冠位名额（七个普通职阶各 1、EX1 一个、EX2 一个）；不在任何组里返回 null */
+    // ---------- 冠位名单（2026-12-05 拆两套：戴冠战/冠位名代战 与 终章柱子战） ----------
+    /** 名单作用域：终章柱子战用 pillar 那份，其余（含冠位名代战）用 crown 那份 */
+    crownRosterScopeForMode(mode) {
+      return mode === "pillar" ? "pillar" : "crown";
+    },
+    /** 某个模式该用的名单 */
+    crownRosterForMode(mode) {
+      return this.crownRosterScopeForMode(mode) === "pillar"
+        ? (this.pillarCrownServantIds || [])
+        : (this.crownServantIds || []);
+    },
+    /** 名单弹窗正在编辑的那一份 */
+    crownRosterEditing() {
+      return this.crownRosterScope === "pillar" ? (this.pillarCrownServantIds || []) : (this.crownServantIds || []);
+    },
+    setCrownRosterEditing(list) {
+      if (this.crownRosterScope === "pillar") this.pillarCrownServantIds = list;
+      else this.crownServantIds = list;
+    },
+    crownRosterExLimit(scope) {
+      return CROWN_EX_LIMIT[(scope || this.crownRosterScope) === "pillar" ? "pillar" : "crown"] || 4;
+    },
+    /** 该从者占的冠位名额（7 个普通职阶各 1；Extra 按单个职阶，兽系三者合并）；不在名额里返回 null */
     crownSlotOf(servantClass) {
-      const cls = String(servantClass || "");
-      for (const key of ["saber", "archer", "lancer", "rider", "caster", "assassin", "berserker", "ex1", "ex2"]) {
-        const groups = CROWN_CLASS_GROUPS[key] || [];
-        if (groups.some((g) => g.toLowerCase() === cls.toLowerCase())) return key;
+      const cls = String(servantClass || "").toLowerCase();
+      for (const slot of CROWN_SLOTS.concat(CROWN_EX_SLOTS)) {
+        if (slot.classes.some((c) => String(c).toLowerCase() === cls)) return slot.key;
       }
       return null;
     },
+    crownSlotIsExtra(key) {
+      return CROWN_EX_SLOTS.some((s) => s.key === key);
+    },
     crownSlotLabel(key) {
+      const slot = CROWN_SLOTS.concat(CROWN_EX_SLOTS).find((s) => s.key === key);
+      if (slot) return slot.label;
       const found = CROWN_CLASS_FILTERS.find((o) => o.value === key);
       return found ? found.label : key;
     },
-    /** 已占该冠位名额的从者（排除自己） */
+    /** 这份名单里 Extra 名额已用几个 */
+    crownExUsed(list) {
+      let n = 0;
+      for (const sid of list || []) {
+        const s = this.servantMap && this.servantMap[Number(sid)];
+        if (s && this.crownSlotIsExtra(this.crownSlotOf(s.class))) n += 1;
+      }
+      return n;
+    },
+    /** 名单摘要（界面上显示「已选 N（EX x/上限）」） */
+    crownRosterSummary(list, scope) {
+      const used = this.crownExUsed(list);
+      return `已选 ${(list || []).length}（EX ${used}/${this.crownRosterExLimit(scope)}）`;
+    },
+    /** 当前模式那份名单的摘要 */
+    crownRosterSummaryForMode() {
+      const scope = this.crownRosterScopeForMode(this.mode);
+      return this.crownRosterSummary(this.crownRosterForMode(this.mode), scope);
+    },
+    /** 已占该名额的从者（排除自己） */
     crownOccupantOfSlot(key, exceptId) {
-      for (const sid of this.crownServantIds || []) {
+      for (const sid of this.crownRosterEditing() || []) {
         if (Number(sid) === Number(exceptId)) continue;
         const s = this.servantMap && this.servantMap[sid];
         if (s && this.crownSlotOf(s.class) === key) return s;
@@ -4164,16 +4256,15 @@ const App = {
       return null;
     },
     /**
-     * 冠位名单弹窗的内容：**只列 Box 里已勾选的从者**，并按冠位名额（职阶）分组。
-     * 分组的理由：一个名额只能有 1 位，按职阶分开才看得出"这一格归谁"；
-     * 名字为空的分组直接不渲染（不然 9 个分组里 8 个是空的，反而更难读）。
+     * 名单弹窗内容：**只列 Box 里已勾选的从者**，按名额分组（7 个普通职阶 + 8 个 Extra 职阶）。
+     * 一个名额只能 1 位，按名额分开才看得出"这一格归谁"；空分组不渲染。
      */
     crownRosterGroups() {
       const kw = String(this.crownRosterKeyword || "").trim().toLowerCase();
-      const picked = new Set((this.crownServantIds || []).map(Number));
+      const picked = new Set((this.crownRosterEditing() || []).map(Number));
       const out = [];
-      for (const key of ["saber", "archer", "lancer", "rider", "caster", "assassin", "berserker", "ex1", "ex2"]) {
-        const classes = (CROWN_CLASS_GROUPS[key] || []).map((c) => String(c).toLowerCase());
+      for (const slot of CROWN_SLOTS.concat(CROWN_EX_SLOTS)) {
+        const classes = slot.classes.map((c) => String(c).toLowerCase());
         const rows = (this.ownedServants || [])
           .filter((s) => classes.includes(String(s.class || "").toLowerCase()))
           .filter((s) => (kw ? String(s.name || "").toLowerCase().includes(kw) || String(s.id).includes(kw) : true))
@@ -4183,8 +4274,9 @@ const App = {
         rows.sort((a, b) => Number(b.checked) - Number(a.checked) || (a.collectionNo || 0) - (b.collectionNo || 0));
         const occupant = rows.find((r) => r.checked);
         out.push({
-          key,
-          label: this.crownSlotLabel(key),
+          key: slot.key,
+          label: slot.label,
+          extra: this.crownSlotIsExtra(slot.key),
           pickedName: occupant ? occupant.name : "",
           rows,
         });
@@ -4193,23 +4285,29 @@ const App = {
     },
     async persistCrownRoster() {
       if (this.accountBusy) return;
-      await window.fgo.saveCrownServants(
-        plainClone((this.crownServantIds || []).map(Number)),
-        this.activeAccountId,
-      );
+      const scope = this.crownRosterScope === "pillar" ? "pillar" : "crown";
+      const list = (this.crownRosterEditing() || []).map(Number);
+      const saved = scope === "pillar"
+        ? await window.fgo.savePillarCrownServants(plainClone(list), this.activeAccountId)
+        : await window.fgo.saveCrownServants(plainClone(list), this.activeAccountId);
+      const ids = (saved && saved.servants) || list;
+      if (scope === "pillar") this.pillarCrownServantIds = ids;
+      else this.crownServantIds = ids;
     },
     async toggleCrownServant(servantId) {
       const id = Number(servantId);
       const s = this.servantMap && this.servantMap[id];
       if (!s) return;
+      const scope = this.crownRosterScope === "pillar" ? "pillar" : "crown";
       this.crownRosterError = "";
-      const has = (this.crownServantIds || []).some((x) => Number(x) === id);
+      const list = (this.crownRosterEditing() || []).slice();
+      const has = list.some((x) => Number(x) === id);
       if (has) {
-        this.crownServantIds = this.crownServantIds.filter((x) => Number(x) !== id);
+        this.setCrownRosterEditing(list.filter((x) => Number(x) !== id));
         await this.persistCrownRoster();
         return;
       }
-      // 校验在界面（引擎不看这份名单）：同一冠位名额只能有一位（EX1 就是玛修那个名额）
+      // 校验在界面（引擎不看这份名单）：同一冠位名额只能有一位；Extra 合计不超上限
       const slot = this.crownSlotOf(s.class);
       if (!slot) {
         this.crownRosterError = `${s.name} 的职阶不在冠位名额里`;
@@ -4220,7 +4318,14 @@ const App = {
         this.crownRosterError = `该职阶已有冠位：${occupant.name}（先把 TA 取消）`;
         return;
       }
-      this.crownServantIds = [...(this.crownServantIds || []), id];
+      if (this.crownSlotIsExtra(slot)) {
+        const limit = this.crownRosterExLimit(scope);
+        if (this.crownExUsed(list) >= limit) {
+          this.crownRosterError = `这份名单里 EX 冠位最多 ${limit} 个（已选满）`;
+          return;
+        }
+      }
+      this.setCrownRosterEditing([...list, id]);
       await this.persistCrownRoster();
       this.applyRosterCrowns();
     },
@@ -5217,7 +5322,7 @@ const App = {
         classGroup: this.mode === "crown" && this.crownClass && this.crownClass !== "all" ? this.crownClass : null,
         crownPositions: this.crownModeOn ? crownPositions : [],
         // 冠位名单只做"保送进池"，不改变评分；普通模式不传（常规结果逐字节不变）
-        crownServantIds: this.crownModeOn ? (this.crownServantIds || []).map(Number) : [],
+        crownServantIds: this.crownModeOn ? this.crownRosterForMode(this.mode).map(Number) : [],
         // 名单成员被程序自己挑进队伍时也算冠位（多一个 Cost 0 的礼装位）；关掉 = 旧行为
         crownAutoServants: !!(this.crownModeOn && this.crownAutoServants),
         // 柱子战：+20% 由引擎按「队里有没有玛修」逐队判定（助战借来的不算），界面不再让用户选
@@ -5311,7 +5416,7 @@ const App = {
         serverRegion: effectiveRegion,
         classGroup: mode === "crown" && crownClass && crownClass !== "all" ? crownClass : null,
         crownPositions,
-        crownServantIds: presetCrownMode ? (this.crownServantIds || []).map(Number) : [],
+        crownServantIds: presetCrownMode ? this.crownRosterForMode(mode).map(Number) : [],
         crownAutoServants: !!(presetCrownMode && this.crownAutoServants),
         mainStoryBondBonus: mode === "pillar" ? 0.2 : 0,
         // 预设重算 / 用预设播种时同样要把自定义礼装带上（引擎读不到个人库）
@@ -6136,7 +6241,7 @@ const App = {
       <div class="text-muted" style="margin-top:6px">选定职阶后，只有该职阶从者参与计算；冠位从者位通过右键菜单设置。</div>
       <div class="pillar-row">
         <span class="pillar-label">冠位名单</span>
-        <button class="secondary" @click="openCrownRoster">管理冠位名单（{{ (crownServantIds || []).length }}）</button>
+        <button class="secondary" @click="openCrownRoster('crown')">管理冠位名单（{{ crownRosterSummary(crownServantIds, 'crown') }}）</button>
         <span class="text-muted">名单里的人放进位置时自动勾冠位，并保送进候选池</span>
       </div>
       <div v-if="crownMissingFromBox.length" class="pillar-warn">
@@ -6159,7 +6264,7 @@ const App = {
         <div class="pillar-item">
           <span class="pillar-label">冠位名单</span>
           <span class="pillar-value">
-            <button class="secondary" @click="openCrownRoster">管理冠位名单（{{ (crownServantIds || []).length }}）</button>
+            <button class="secondary" @click="openCrownRoster('pillar')">管理冠位名单（{{ crownRosterSummary(pillarCrownServantIds, 'pillar') }}）</button>
           </span>
         </div>
       </div>
@@ -7103,19 +7208,26 @@ const App = {
       </div>
     </div>
 
-    <!-- 冠位名单（终章柱子战）：名单决定默认冠位 + 保送进池 + 一致性提示 -->
+    <!-- 冠位名单：戴冠战/冠位名代战 与 终章柱子战 各一份（EX 上限 4 / 2） -->
     <div v-if="crownRosterVisible" class="modal-mask" @click.self="closeCrownRoster">
       <div class="modal-panel box-modal exclusion-modal">
         <div class="overlay-head">
-          <h2>冠位名单（每个职阶 1 位、最多 9 位）</h2>
+          <h2>冠位名单（普通职阶各 1 位；EX 每职阶 1 位）</h2>
           <button class="secondary" @click="closeCrownRoster">✕</button>
         </div>
         <div class="filters">
+          <button class="secondary" :class="{ active: crownRosterScope === 'crown' }" @click="crownRosterScope = 'crown'; crownRosterError = ''">
+            戴冠战 / 冠位名代战
+          </button>
+          <button class="secondary" :class="{ active: crownRosterScope === 'pillar' }" @click="crownRosterScope = 'pillar'; crownRosterError = ''">
+            终章柱子战
+          </button>
           <input v-model="crownRosterKeyword" placeholder="搜索从者" />
-          <span class="text-muted">已选 {{ (crownServantIds || []).length }}/9</span>
+          <span class="text-muted">{{ crownRosterSummary(crownRosterEditing(), crownRosterScope) }}</span>
         </div>
         <div class="text-muted" style="margin:4px 0 8px">
           只列你 Box 里已勾选的从者，按职阶分组。名单里的人放进队伍位置时自动勾成冠位（右键仍可取消），并保送进候选池。
+          戴冠战 / 冠位名代战的 EX 冠位最多 {{ crownRosterExLimit('crown') }} 个；终章柱子战最多 {{ crownRosterExLimit('pillar') }} 个。
         </div>
         <label class="crown-auto-row" :title="'开着：程序自己挑进队伍的名单成员也算冠位（多一个不占 Cost 的礼装位）。' + '关掉：只有你手动勾成冠位的位置才算。'">
           <input type="checkbox" :checked="crownAutoServants" @change="toggleCrownAuto" />
@@ -7126,6 +7238,7 @@ const App = {
           <div v-for="g in crownRosterGroups()" :key="g.key" class="crown-group">
             <div class="crown-group-head">
               <span class="crown-group-name">{{ g.label }}</span>
+              <span v-if="g.extra" class="tag">EX</span>
               <span v-if="g.pickedName" class="crown-group-picked">冠位：{{ g.pickedName }}</span>
               <span v-else class="crown-group-empty">未选</span>
             </div>

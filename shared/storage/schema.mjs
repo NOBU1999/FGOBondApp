@@ -71,6 +71,8 @@ export const USER_TABLES = [
   "user_box",
   "user_exclusions",
   "user_crown_servants",
+  // 终章柱子战单独一张冠位名单（规则与戴冠战不同：EX 只有 2 格）
+  "user_pillar_crown_servants",
   "user_teams",
   "saved_results",
   "custom_crafts",
@@ -106,6 +108,11 @@ export const PERSONAL_DDL = `
     UNIQUE(account_id, target_type, target_id)
   );
   CREATE TABLE IF NOT EXISTS user_crown_servants (
+    account_id INTEGER NOT NULL DEFAULT 1,
+    servant_id INTEGER NOT NULL,
+    PRIMARY KEY (account_id, servant_id)
+  );
+  CREATE TABLE IF NOT EXISTS user_pillar_crown_servants (
     account_id INTEGER NOT NULL DEFAULT 1,
     servant_id INTEGER NOT NULL,
     PRIMARY KEY (account_id, servant_id)

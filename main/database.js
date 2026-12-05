@@ -337,6 +337,15 @@ function saveCrownServants(db, servants, accountId) {
   return getDomain(db).crown.saveCrownServants(servants, accountId);
 }
 
+// 终章柱子战单独一张冠位名单（EX 只有 2 格）：与戴冠战那份互不覆盖
+function getPillarCrownServants(db, accountId) {
+  return getDomain(db).crown.getPillarCrownServants(accountId);
+}
+
+function savePillarCrownServants(db, servants, accountId) {
+  return getDomain(db).crown.savePillarCrownServants(servants, accountId);
+}
+
 // ---------------------------------------------------------------------------
 // meta / 设置（逻辑在 shared/domain/meta.mjs，这里只做转发）
 // ---------------------------------------------------------------------------
@@ -476,6 +485,8 @@ module.exports = {
   saveExclusions,
   getCrownServants,
   saveCrownServants,
+  getPillarCrownServants,
+  savePillarCrownServants,
   getMetaValue,
   setMetaValue,
   getCnUnavailableBondCeIds,

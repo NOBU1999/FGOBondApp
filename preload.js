@@ -34,6 +34,8 @@ const DATA_METHODS = [
   "saveExclusions",
   "getCrownServants",
   "saveCrownServants",
+  "getPillarCrownServants",
+  "savePillarCrownServants",
   "listCustomCrafts",
   "saveCustomCrafts",
   "listUserTeams",

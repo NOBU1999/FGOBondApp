@@ -84,10 +84,13 @@ export function createDataBridge({ domain, platform = {} }) {
     getExclusions: (accountId) => exclusions.getExclusions(accountId),
     saveExclusions: (list, accountId) => exclusions.saveExclusions(list || {}, accountId),
 
-    // ---------------- 冠位名单（终章柱子战） ----------------
-    // 只是 id 列表：默认冠位 / 保送进池 / 一致性提示都由界面用，引擎不读它
+    // ---------------- 冠位名单 ----------------
+    // 只是 id 列表：默认冠位 / 保送进池 / 一致性提示都由界面用，引擎不读它。
+    // 两套：crown = 戴冠战 / 冠位名代战（EX 上限 4）；pillar = 终章柱子战（EX 上限 2）
     getCrownServants: (accountId) => crown.getCrownServants(accountId),
     saveCrownServants: (list, accountId) => crown.saveCrownServants(list || [], accountId),
+    getPillarCrownServants: (accountId) => crown.getPillarCrownServants(accountId),
+    savePillarCrownServants: (list, accountId) => crown.savePillarCrownServants(list || [], accountId),
 
     // ---------------- 自定义礼装 ----------------
     listCustomCrafts: () => customCrafts.listCustomCrafts(),
@@ -130,6 +133,7 @@ export const WRITE_METHODS = new Set([
   "importCapture",
   "saveExclusions",
   "saveCrownServants",
+  "savePillarCrownServants",
   "saveCustomCrafts",
   "saveUserTeam",
   "renameUserTeam",
