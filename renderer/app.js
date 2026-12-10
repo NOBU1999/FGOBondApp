@@ -790,6 +790,12 @@ const App = {
       const wanted = this.compareSelectedRanks || [];
       return wanted.map((rank) => this.results.find((r) => r.rank === rank)).filter(Boolean);
     },
+    /** 右键菜单当前指向的那张礼装（模板里按属性用；是方法会被 Vue 当成函数对象，导致判断恒 false） */
+    craftForMenu() {
+      const cid = this.contextMenu && this.contextMenu.craftId;
+      if (cid === null || cid === undefined) return null;
+      return this.craftById(cid) || null;
+    },
     overlayItems() {
       if (this.overlay.target === "servant") {
         const kw = this.overlay.keyword.toLowerCase();
@@ -5335,11 +5341,6 @@ const App = {
         target: "craft-setting",
         craftId: Number(item.id),
       };
-    },
-    craftForMenu() {
-      const cid = this.contextMenu && this.contextMenu.craftId;
-      if (cid === null || cid === undefined) return null;
-      return this.craftById(cid) || null;
     },
     async ctxToggleCraftParticipation() {
       const c = this.craftForMenu;
