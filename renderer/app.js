@@ -3149,14 +3149,9 @@ const App = {
     enterTouchMenu(d) {
       if (this._touch !== d || d.mode !== "idle") return;
       d.mode = "menu";
-      const maxX = Math.max(8, window.innerWidth - 210);
-      const maxY = Math.max(8, window.innerHeight - 150);
       this.hideHover();
-      this.contextMenu = {
-        visible: true, target: "box", servantId: d.id, slotIndex: null,
-        x: Math.min(Math.max(8, d.startX), maxX),
-        y: Math.min(Math.max(8, d.startY), maxY),
-      };
+      // 安卓长按也走统一定位（渲染后按实测尺寸夹进窗口）
+      this.openContextMenuAt({ clientX: d.startX, clientY: d.startY }, { target: "box", servantId: d.id });
       try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) { /* 没权限就算了 */ }
     },
     onCellTouchMove(event) {
