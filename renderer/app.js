@@ -385,6 +385,8 @@ const App = {
       genericParticipatingCraftIds: [],
   // 通用礼装的自动布置上限（存用户改过的项；没存的键按默认值算）
   genericCraftLimits: {},
+  // 「自动搜索布置上限」输入窗（礼装右键菜单 → 自动搜索布置上限…）
+  craftLimitDialog: { visible: false, craftId: null, craftName: "", max: 0, value: 0, error: "" },
       nonParticipatingCraftIds: [],
       customCrafts: [],
       customModalVisible: false,
@@ -5309,14 +5311,6 @@ const App = {
       const n = Number.isFinite(raw) ? Math.trunc(raw) : def.def;
       return Math.max(0, Math.min(def.max, n));
     },
-    /** 上限菜单里的可选项（0..硬上限） */
-    genericLimitOptions(craftId) {
-      const def = GENERIC_CRAFT_LIMIT_DEFS[Number(craftId)];
-      if (!def) return [];
-      const out = [];
-      for (let n = 0; n <= def.max; n += 1) out.push(n);
-      return out;
-    },
     /** 这张礼装有没有「自动搜索布置上限」可设（目前是四张通用系列：-10 / -20 / -21 / -22） */
     hasGenericCraftLimit(craft) {
       const cid = Number(craft && craft.id !== undefined ? craft.id : craft);
@@ -5330,13 +5324,23 @@ const App = {
       }
       return out;
     },
-    /** 右键礼装：打开小菜单（参与自动 + 通用系列的布置上限） */
+    /** 右键礼装：打开小菜单（参与自动 + 通用系列的布置上限入口）。靠边时朝反方向摆，并保证整块留在窗口内。 */
     openCraftSettingMenu(e, item) {
       if (!item || item.craftType !== "bond") return;
+      const menuW = 200;
+      const menuH = 84;
+      const vw = window.innerWidth || 800;
+      const vh = window.innerHeight || 600;
+      let x = Number(e.clientX) || 0;
+      let y = Number(e.clientY) || 0;
+      if (x + menuW > vw - 8) x = x - menuW;
+      if (y + menuH > vh - 8) y = y - menuH;
+      x = Math.max(8, Math.min(x, vw - menuW - 8));
+      y = Math.max(8, Math.min(y, vh - menuH - 8));
       this.contextMenu = {
         visible: true,
-        x: Math.max(4, Math.min(e.clientX, (window.innerWidth || 800) - 240)),
-        y: Math.max(4, Math.min(e.clientY, (window.innerHeight || 600) - 280)),
+        x,
+        y,
         slotIndex: null,
         target: "craft-setting",
         craftId: Number(item.id),
@@ -5346,6 +5350,36 @@ const App = {
       const c = this.craftForMenu;
       if (c) await this.toggleCraftAutoParticipation(c);
       this.closeContextMenu();
+    },
+    /** 右键菜单 →「自动搜索布置上限…」：打开输入窗（提醒范围 + 让用户填数字） */
+    ctxOpenCraftLimit() {
+      const c = this.craftForMenu;
+      if (!c) return;
+      const def = GENERIC_CRAFT_LIMIT_DEFS[Number(c.id)];
+      if (!def) return;
+      this.craftLimitDialog = {
+        visible: true,
+        craftId: Number(c.id),
+        craftName: String(c.name || ""),
+        max: def.max,
+        value: this.genericCraftLimitOf(c.id),
+        error: "",
+      };
+      this.closeContextMenu();
+    },
+    closeCraftLimitDialog() {
+      this.craftLimitDialog = { visible: false, craftId: null, craftName: "", max: 0, value: 0, error: "" };
+    },
+    async saveCraftLimitDialog() {
+      const d = this.craftLimitDialog;
+      if (!d || !d.visible) return;
+      const n = Math.trunc(Number(d.value));
+      if (!Number.isFinite(n) || n < 0 || n > Number(d.max)) {
+        d.error = `请输入 0 ~ ${d.max} 之间的整数`;
+        return;
+      }
+      await this.setGenericCraftLimit(d.craftId, n);
+      this.closeCraftLimitDialog();
     },
     async setGenericCraftLimit(craftId, limit) {
       const cid = Number(craftId);
@@ -8064,19 +8098,9 @@ const App = {
         <div class="ctx-item" @click="ctxToggleCraftParticipation">
           {{ craftForMenu && isCraftParticipating(craftForMenu) ? '✅ ' : '' }}参与自动搜索
         </div>
-        <template v-if="craftForMenu && hasGenericCraftLimit(craftForMenu)">
-          <div class="ctx-sep"></div>
-          <div class="ctx-label">自动搜索布置上限</div>
-          <div class="ctx-options">
-            <button
-              v-for="n in genericLimitOptions(craftForMenu.id)"
-              :key="n"
-              class="ctx-opt"
-              :class="{ active: genericCraftLimitOf(craftForMenu.id) === n }"
-              @click.stop="setGenericCraftLimit(craftForMenu.id, n)"
-            >{{ n }}</button>
-          </div>
-        </template>
+        <div v-if="craftForMenu && hasGenericCraftLimit(craftForMenu)" class="ctx-item" @click="ctxOpenCraftLimit">
+          ⚙️ 自动搜索布置上限…
+        </div>
       </template>
       <template v-else-if="contextMenu.target === 'feedback-mode'">
         <div class="ctx-item" @click="setFeedbackMode('brief')">
@@ -8098,6 +8122,28 @@ const App = {
         <div class="ctx-item" @click="ctxReplace">✏️ 更换{{ contextMenu.target === 'craft' && contextMenu.craftIndex === 1 ? '第二礼装' : '' }}</div>
         <div class="ctx-item" @click="ctxClear">🗑️ 清空{{ contextMenu.target === 'servant' ? '从者+礼装' : (contextMenu.craftIndex === 1 ? '第二礼装' : '礼装') }}</div>
       </template>
+    </div>
+
+    <!-- 通用礼装：自动搜索布置上限（右键菜单 →「自动搜索布置上限…」） -->
+    <div v-if="craftLimitDialog.visible" class="modal-mask" @click.self="closeCraftLimitDialog">
+      <div class="modal-panel" style="width:380px;max-width:92vw" @click.stop>
+        <div class="overlay-head">
+          <h2>自动搜索布置上限</h2>
+          <button class="secondary" @click="closeCraftLimitDialog">✕</button>
+        </div>
+        <div class="field">
+          <label>{{ craftLimitDialog.craftName }}</label>
+          <p class="text-muted" style="margin:0 0 8px">
+            自动搜索时同一张最多放几份（0 ~ {{ craftLimitDialog.max }}）；手动放到槽位上的礼装不受这个上限限制。
+          </p>
+          <input type="number" min="0" :max="craftLimitDialog.max" step="1" v-model.number="craftLimitDialog.value" />
+          <div v-if="craftLimitDialog.error" class="text-muted" style="color:var(--danger);margin-top:4px">{{ craftLimitDialog.error }}</div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+          <button class="secondary" @click="closeCraftLimitDialog">取消</button>
+          <button class="primary" @click="saveCraftLimitDialog">保存</button>
+        </div>
+      </div>
     </div>
   </div>
   `,
