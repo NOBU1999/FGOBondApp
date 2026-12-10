@@ -4416,9 +4416,32 @@ const App = {
     },
 
     // ---------- 右键菜单 ----------
+    /**
+     * 所有右键菜单的统一入口：先按鼠标位置摆，渲染完按**实际尺寸**夹进可视区
+     * （菜单宽高因内容而异，估高度不可靠；量一次再改才不会超出窗口）。
+     */
+    async openContextMenuAt(e, fields = {}) {
+      const x = Number(e && e.clientX) || 0;
+      const y = Number(e && e.clientY) || 0;
+      this.contextMenu = Object.assign({ visible: true, x, y, slotIndex: null, target: null }, fields);
+      if (typeof this.$nextTick === "function") {
+        await this.$nextTick();
+      }
+      const menu = this.contextMenu;
+      if (!menu || !menu.visible) return;
+      const el = document.querySelector(".context-menu");
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || 800;
+      const vh = window.innerHeight || 600;
+      const maxX = Math.max(8, vw - rect.width - 8);
+      const maxY = Math.max(8, vh - rect.height - 8);
+      menu.x = Math.max(8, Math.min(x, maxX));
+      menu.y = Math.max(8, Math.min(y, maxY));
+    },
     openContextMenu(e, slotIndex, target, craftIndex = 0) {
       e.preventDefault();
-      this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, slotIndex, target, craftIndex };
+      return this.openContextMenuAt(e, { slotIndex, target, craftIndex });
     },
     closeContextMenu() { this.contextMenu.visible = false; this.settingsMenuOpen = false; this.craftAltOpen = null; },
     ctxSupport() {
@@ -4441,18 +4464,15 @@ const App = {
     },
     openBoxContext(e, servant) {
       e.preventDefault();
-      this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, slotIndex: null, target: "box", servantId: servant.id };
+      return this.openContextMenuAt(e, { target: "box", servantId: servant.id });
     },
     openOverlayServantContext(e, servant) {
       e.preventDefault();
-      this.contextMenu = {
-        visible: true,
-        x: e.clientX,
-        y: e.clientY,
+      return this.openContextMenuAt(e, {
         slotIndex: this.overlay.slotIndex,
         target: "overlay-servant",
         servantId: servant.id,
-      };
+      });
     },
     ctxOverlayServantDetail() {
       const sid = Number(this.contextMenu.servantId);
@@ -4485,16 +4505,12 @@ const App = {
     },
     openResultContext(e, result, member, kind, craftIndex = 0) {
       e.preventDefault();
-      this.contextMenu = {
-        visible: true,
-        x: e.clientX,
-        y: e.clientY,
-        slotIndex: null,
+      return this.openContextMenuAt(e, {
         target: kind === "craft" ? "result-craft" : "result-servant",
         result,
         member,
         craftIndex,
-      };
+      });
     },
     ctxSimpleExclude() {
       const m = this.contextMenu.member;
@@ -5324,27 +5340,10 @@ const App = {
       }
       return out;
     },
-    /** 右键礼装：打开小菜单（参与自动 + 通用系列的布置上限入口）。靠边时朝反方向摆，并保证整块留在窗口内。 */
+    /** 右键礼装：打开小菜单（参与自动 + 通用系列的布置上限入口）；定位交给统一入口 */
     openCraftSettingMenu(e, item) {
       if (!item || item.craftType !== "bond") return;
-      const menuW = 200;
-      const menuH = 84;
-      const vw = window.innerWidth || 800;
-      const vh = window.innerHeight || 600;
-      let x = Number(e.clientX) || 0;
-      let y = Number(e.clientY) || 0;
-      if (x + menuW > vw - 8) x = x - menuW;
-      if (y + menuH > vh - 8) y = y - menuH;
-      x = Math.max(8, Math.min(x, vw - menuW - 8));
-      y = Math.max(8, Math.min(y, vh - menuH - 8));
-      this.contextMenu = {
-        visible: true,
-        x,
-        y,
-        slotIndex: null,
-        target: "craft-setting",
-        craftId: Number(item.id),
-      };
+      return this.openContextMenuAt(e, { target: "craft-setting", craftId: Number(item.id) });
     },
     async ctxToggleCraftParticipation() {
       const c = this.craftForMenu;
@@ -6145,15 +6144,7 @@ const App = {
     },
     openVerificationModeMenu(e) {
       if (e) e.preventDefault();
-      this.contextMenu = {
-        visible: true,
-        x: e ? e.clientX : 0,
-        y: e ? e.clientY : 0,
-        slotIndex: null,
-        target: "verification-mode",
-        result: null,
-        member: null,
-      };
+      return this.openContextMenuAt(e, { target: "verification-mode", result: null, member: null });
     },
     setVerificationMode(mode) {
       this.verificationMode = mode === "full" ? "full" : "repro";
@@ -6162,15 +6153,7 @@ const App = {
     },
     openFeedbackModeMenu(e) {
       if (e) e.preventDefault();
-      this.contextMenu = {
-        visible: true,
-        x: e ? e.clientX : 0,
-        y: e ? e.clientY : 0,
-        slotIndex: null,
-        target: "feedback-mode",
-        result: null,
-        member: null,
-      };
+      return this.openContextMenuAt(e, { target: "feedback-mode", result: null, member: null });
     },
     setFeedbackMode(mode) {
       this.resultSettings.feedbackMode = mode === "full" ? "full" : "brief";
