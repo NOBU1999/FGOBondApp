@@ -409,12 +409,20 @@ export function generateCraftCombinationsWithCost(
   freeSlotsCount: number,
   maxTotal = 200000,
   zeroCostSlots: boolean[] | null = null,
+  craftLimits: Map<number, number> | null = null,
 ): [number, number[]][] {
   if (freeSlotsCount <= 0) return [[0, []]];
   const zero = [...(zeroCostSlots ?? [])];
   const result: [number, number[]][] = [];
   const seen = new Set<string>();
   const comboCost = (c: number[]) => craftComboActualCost(ctx, c, zero);
+  const repIds = repeatableCraftIds(ctx);
+  /** 这张礼装在同一支队里最多放几份：界面设了上限就按上限，否则老的"可重复/不可重复"口径 */
+  const limitOf = (cid: number): number => {
+    const lim = craftLimits ? craftLimits.get(cid) : undefined;
+    if (lim !== undefined) return lim;
+    return repIds.has(cid) ? Number.POSITIVE_INFINITY : 1;
+  };
 
   const candidateIds = [...candidateCraftIds];
   const cheapestIds = [...candidateIds].sort(
@@ -425,13 +433,17 @@ export function generateCraftCombinationsWithCost(
   for (let size = 1; size <= maxSize; size++) {
     for (const target of candidateIds) {
       if (result.length >= maxTotal) break;
+      if (limitOf(target) <= 0) continue;
       const parts = [target];
       for (const cid of cheapestIds) {
         if (parts.length >= size) break;
         if (cid !== target) parts.push(cid);
       }
-      if (parts.length < size && !candidateIds.includes(-10)) continue;
-      while (parts.length < size) parts.push(-10);
+      // 不足时用通用5%（-10）补满 —— 不能补过它的上限
+      const fillLimit = candidateIds.includes(-10) ? limitOf(-10) : 0;
+      const countIn = (arr: number[], id: number) => arr.reduce((n, x) => n + (x === id ? 1 : 0), 0);
+      while (parts.length < size && countIn(parts, -10) < fillLimit) parts.push(-10);
+      if (parts.length < size) continue;
       const c = [...parts].sort((a, b) => a - b);
       const cost = comboCost(c);
       const key = `${cost}|${c.join(",")}`;
@@ -442,16 +454,16 @@ export function generateCraftCombinationsWithCost(
     }
   }
 
-  const repIds = repeatableCraftIds(ctx);
   let stopped = false;
   for (let size = maxSize; size >= 0; size--) {
     for (const c of combinationsWithReplacement(candidateIds, size)) {
       const counts = new Map<number, number>();
       let ok = true;
       for (const cid of c) {
+        const cap = limitOf(cid);
         const n = (counts.get(cid) ?? 0) + 1;
         counts.set(cid, n);
-        if (n > 1 && !repIds.has(cid)) {
+        if (n > cap) {
           ok = false;
           break;
         }

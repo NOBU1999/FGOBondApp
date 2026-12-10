@@ -309,6 +309,51 @@ check(
   require_(JSON.stringify(same) === JSON.stringify(out), "同一输入两次枚举结果不同 ⇒ 非确定性");
 });
 
+// ---------------- 通用礼装的自动布置上限（2026-12-10） ----------------
+check(
+  "generic_craft_limits_parse",
+  "通用礼装布置上限：默认 5/1/1/2，越界的夹到硬上限（5/2/1/6）",
+)(async () => {
+  const req = parseRequest({
+    box: [{ id: 100100, stage: "fourth", maxBond: false }],
+    genericCraftLimits: { "-10": 99, "-20": -3, "-22": 6 },
+  });
+  const got = (cid: number) => req.generic_craft_limits.get(cid);
+  require_(got(-10) === 5, `-10 应夹到 5（实际 ${got(-10)}）`);
+  require_(got(-20) === 0, `-20 负数应夹到 0（实际 ${got(-20)}）`);
+  require_(got(-21) === 1, `-21 没传应取默认 1（实际 ${got(-21)}）`);
+  require_(got(-22) === 6, `-22 应取 6（实际 ${got(-22)}）`);
+  const dflt = parseRequest({ box: [{ id: 100100, stage: "fourth", maxBond: false }] });
+  require_(
+    dflt.generic_craft_limits.get(-10) === 5 &&
+      dflt.generic_craft_limits.get(-20) === 1 &&
+      dflt.generic_craft_limits.get(-21) === 1 &&
+      dflt.generic_craft_limits.get(-22) === 2,
+    "不传时应是默认 5/1/1/2",
+  );
+});
+
+check(
+  "generic_craft_limits_enum",
+  "通用礼装布置上限：组合枚举里同一张的份数不超过设置值（0 = 完全不放）",
+  { needsCtx: true },
+)(async () => {
+  const ctx = await loadCtx();
+  const pool = [...cost12Pool(ctx, 4), -10];
+  const limits = new Map<number, number>([[-10, 2]]);
+  const out = generateCraftCombinationsWithCost(ctx, pool, 4, 5000, null, limits);
+  require_(out.length > 0, "枚举一条组合都没返回");
+  const bad = out.filter(([, combo]) => combo.filter((x) => x === -10).length > 2);
+  require_(bad.length === 0, `出现超过 2 份的组合：${JSON.stringify(bad.slice(0, 2))}`);
+  require_(
+    out.some(([, combo]) => combo.filter((x) => x === -10).length === 2),
+    "上限 2 时应当能出现「正好 2 份」的组合",
+  );
+  const zero = generateCraftCombinationsWithCost(ctx, pool, 4, 5000, null, new Map([[-10, 0]]));
+  const badZero = zero.filter(([, combo]) => combo.includes(-10));
+  require_(badZero.length === 0, `上限 0 时不该出现 -10：${JSON.stringify(badZero.slice(0, 2))}`);
+});
+
 // ---------------- T1 便宜界（暂时没接进主循环，但性质必须钉死） ----------------
 // 为什么现在就钉：它是"两步筛选"的唯一前提（先便宜界筛、再精确界），而它只在探针里
 // （`.temp\ts\t1_legality.mjs`）验过 —— 探针活不过换机器，而且**"真实串上 0 反例"不等于合法**

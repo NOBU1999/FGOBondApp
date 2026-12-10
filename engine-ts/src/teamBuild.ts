@@ -535,7 +535,10 @@ export function fillRemainingCraftSlots(
     for (const cid of candidateCraftIds) {
       const craft = ctx.crafts.get(cid);
       if (!craft || !craft.is_bond_ce) continue;
-      if ((usedIds.get(cid) ?? 0) > 0 && !repeatableIds.has(cid)) continue;
+      // 上限优先（界面里设的通用礼装自动布置上限），没设就沿用"可重复/不可重复"
+      const limit = req.generic_craft_limits ? req.generic_craft_limits.get(cid) : undefined;
+      const cap = limit !== undefined ? limit : repeatableIds.has(cid) ? Number.POSITIVE_INFINITY : 1;
+      if ((usedIds.get(cid) ?? 0) >= cap) continue;
       if (cs.index === 0) {
         if (craft.cost > remaining) continue;
       }

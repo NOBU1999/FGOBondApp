@@ -9,6 +9,7 @@
 //  · 集合/字典的迭代顺序只在与输出有关的地方复刻（dict/set 仅做成员判断的地方不必）。
 import {
   CalculationRequest,
+  CHALDEA_TEA_CRAFT_ID,
   FRONT_POSITIONS,
   POSITIONS,
   STRATEGY_BALANCED,
@@ -89,6 +90,33 @@ import { pyPermutationSetOrder } from "./pyset.ts";
 // ---------------------------------------------------------------------------
 const SUPER_BUDGET_SECONDS = 3600.0;
 const MAX_COMBOS_PER_ROUND = 40000;
+
+/**
+ * 通用礼装的自动布置上限是否被这支队打破（2026-12-10）。
+ * 只数**自动放上去**的礼装（手动固定的格不算）；助战位上有「迦勒底午茶时光」时通用5%上限 -1。
+ */
+function genericCraftLimitViolated(req: CalculationRequest, team: TeamConfig): boolean {
+  const limits = req.generic_craft_limits;
+  if (!limits || limits.size === 0) return false;
+  const tea =
+    team.support_craft_id === CHALDEA_TEA_CRAFT_ID ||
+    team.support_second_craft_id === CHALDEA_TEA_CRAFT_ID;
+  const counts = new Map<number, number>();
+  for (const p of team.players) {
+    if (p.fixed) continue;
+    for (const cid of [p.craft_id, p.second_craft_id]) {
+      if (cid === null || cid === undefined) continue;
+      if (!limits.has(cid)) continue;
+      counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    }
+  }
+  for (const [cid, n] of counts) {
+    let cap = limits.get(cid) as number;
+    if (cid === -10 && tea) cap = Math.max(0, cap - 1);
+    if (n > cap) return true;
+  }
+  return false;
+}
 
 export const POSFIX_ENUM_ROWS = 50;
 export const ALT_CAP = 500;
@@ -1483,6 +1511,7 @@ export async function searchTopTeams(
     freeSlotsCount,
     defaultCraftComboLimit(req),
     freeBondZeroCost,
+    req.generic_craft_limits,
   );
   // ---------- 名单成员自动算冠位（2026-11-01）----------
   // 自由位由程序挑人，挑中的若是名单成员，那个位置要多一个**第二礼装槽（Cost 记 0）**。
@@ -1522,7 +1551,14 @@ export async function searchTopTeams(
     const slots = freeSlotsCount + z;
     const mask = new Array(slots).fill(false);
     for (let i = 0; i < z; i += 1) mask[i] = true; // 只要"数量"对，顺序无关（cost 只数零费槽个数）
-    const table = generateCraftCombinationsWithCost(ctx, craftPool, slots, defaultCraftComboLimit(req), mask);
+    const table = generateCraftCombinationsWithCost(
+      ctx,
+      craftPool,
+      slots,
+      defaultCraftComboLimit(req),
+      mask,
+      req.generic_craft_limits,
+    );
     combosByZ.set(z, table);
     return table;
   };
@@ -2054,6 +2090,10 @@ export async function searchTopTeams(
             main_story_bond_bonus: template.main_story_bond_bonus,
           });
           team = optimizeTeamStages(ctx, team);
+          // 通用礼装的自动布置上限（含助战午茶时通用5% -1）——超了直接跳过这支队
+          if (genericCraftLimitViolated(req, team)) {
+            continue;
+          }
 
           const sortedPlayers = [...team.players].sort((a, b) =>
             a.position < b.position ? -1 : a.position > b.position ? 1 : 0,
@@ -2749,6 +2789,8 @@ export async function searchTopTeams(
     let upgraded = craftLocalSearch(current.team);
     if (upgraded === current.team) continue;
     if (optimizeFreePositionsEnabled()) upgraded = optimizeFreePositions(upgraded);
+    // 礼装 1-换可能把通用礼装换超上限 —— 超了这行不升级
+    if (genericCraftLimitViolated(req, upgraded)) continue;
     const metrics = calculateTeamMetrics(ctx, upgraded);
     const [score, rankKey] = scoreFromMetrics(metrics, upgraded, metrics.multipliers);
     if (rankKeyGreater(rankKey, current.rank_key)) {

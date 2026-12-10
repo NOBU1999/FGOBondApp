@@ -377,6 +377,14 @@ function setGenericBondParticipation(db, ids) {
   return getDomain(db).meta.setGenericBondParticipation(ids);
 }
 
+function getGenericBondLimits(db) {
+  return getDomain(db).meta.getGenericBondLimits();
+}
+
+function setGenericBondLimits(db, limits) {
+  return getDomain(db).meta.setGenericBondLimits(limits);
+}
+
 function getNonParticipatingCraftIds(db) {
   return getDomain(db).meta.getNonParticipatingCraftIds();
 }
@@ -494,6 +502,8 @@ module.exports = {
   setServerRegion,
   getGenericBondParticipation,
   setGenericBondParticipation,
+  getGenericBondLimits,
+  setGenericBondLimits,
   getNonParticipatingCraftIds,
   setNonParticipatingCraftIds,
   listCustomCrafts,

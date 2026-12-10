@@ -18,6 +18,7 @@ const DATA_METHODS = [
   "getAppInfo",
   "setServerRegion",
   "setGenericBondParticipation",
+  "setGenericBondLimits",
   "setNonParticipatingCraftIds",
   "getCostumeNames",
   "listServants",

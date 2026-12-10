@@ -88,6 +88,7 @@ export const USER_META_KEYS = [
   "active_account_id",
   "server_region",
   "generic_bond_participation",
+  "generic_bond_limits",
   "non_participating_craft_ids",
 ];
 

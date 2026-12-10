@@ -17,11 +17,12 @@
 (function () {
   "use strict";
 
-  // ---- 与 preload.js 完全一致的 36 个方法名 ----
+  // ---- 与 preload.js 完全一致的 37 个方法名 ----
   const DATA_METHODS = [
     "getAppInfo",
     "setServerRegion",
     "setGenericBondParticipation",
+    "setGenericBondLimits",
     "setNonParticipatingCraftIds",
     "getCostumeNames",
     "listServants",
@@ -702,6 +703,7 @@
     "active_account_id",
     "server_region",
     "generic_bond_participation",
+    "generic_bond_limits",
     "non_participating_craft_ids",
   ];
   const WRITE_METHODS = new Set([
@@ -712,6 +714,7 @@
     "setActiveAccount",
     "setServerRegion",
     "setGenericBondParticipation",
+    "setGenericBondLimits",
     "setNonParticipatingCraftIds",
     "saveUserBox",
     "resetUserBox",

@@ -176,13 +176,25 @@ const GENERIC_BOND_CRAFT_DEFS = [
   },
 ];
 
+// 通用系列礼装的「自动搜索布置上限」（2026-12-10 用户定）：硬上限 + 默认值。
+//   通用5%(-10)：最高 5、默认 5（队里有「迦勒底午茶时光」时引擎自动 -1）
+//   通用英灵肖像(-20)：最高 2、默认 1 ｜ 通用英灵逢魔(-21)：最高 1、默认 1
+//   通用英灵极点(-22)：最高 6、默认 2
+const GENERIC_CRAFT_LIMIT_DEFS = {
+  [-10]: { max: 5, def: 5 },
+  [-20]: { max: 2, def: 1 },
+  [-21]: { max: 1, def: 1 },
+  [-22]: { max: 6, def: 2 },
+};
+
 // 终章柱子战：资源按"终章那会儿"的池子固定，不随服务器变（2026-11-24 用户定）。
 //   从者：包含所罗门（cn459）及之前；
-//   礼装：包含迦勒底之人（cn2509）及之前，通用系列只留「英灵肖像」「英灵逢魔」，不留「英灵极点」。
-// 注：通用5%（-10）是应用内的可重复 5% 替身，不属于「英灵极点」系列，保留。
+//   礼装：包含迦勒底之人（cn2509）及之前。通用系列三张（肖像 / 逢魔 / 极点）都可用，
+//   和别处一样默认"不参与自动搜索"、手动放置照样计分（2026-12-10 用户改：柱子战放开英灵极点）。
 const PILLAR_MAX_SERVANT_COLLECTION = 459;
 const PILLAR_MAX_CRAFT_COLLECTION = 2509;
-const PILLAR_HIDDEN_GENERIC_CRAFT_IDS = [-22];
+// 柱子战里要额外屏蔽的通用礼装：目前没有（保留这个钩子，以后要屏蔽某张通用礼装时加在这里）
+const PILLAR_HIDDEN_GENERIC_CRAFT_IDS = [];
 
 // 常用 trait key -> 中文显示（先用本地 Chaldea 生成的完整映射，再用常用项覆盖成更简短的名称）
 const TRAIT_LABELS = Object.assign({}, window.TRAIT_NAMES || {}, {
@@ -371,6 +383,8 @@ const App = {
       // 简中服尚未实装的可玩从者：简中模式下要从候选池里剔除（日服照常）
       cnUnavailableServantIds: [],
       genericParticipatingCraftIds: [],
+  // 通用礼装的自动布置上限（存用户改过的项；没存的键按默认值算）
+  genericCraftLimits: {},
       nonParticipatingCraftIds: [],
       customCrafts: [],
       customModalVisible: false,
@@ -611,7 +625,7 @@ const App = {
       return this.mode === "pillar" ? "pillar" : this.serverRegion;
     },
     /**
-     * 柱子战要排除出自动计算的礼装 id：晚于「迦勒底之人」的牵绊礼装 + 通用英灵极点。
+     * 柱子战要排除出自动计算的礼装 id：晚于「迦勒底之人」的牵绊礼装。
      * 从者侧靠 visibleServants() 只给到所罗门为止，Box 里不会出现更晚的人。
      */
     pillarExcludedCraftIds() {
@@ -672,7 +686,7 @@ const App = {
       const custom = this.enabledCustomBondCrafts.filter(
         (c) => c.id !== -10 && !this.isGenericUniversal5Actual(c)
       );
-      // 柱子战：通用系列只给「英灵肖像」「英灵逢魔」，不给「英灵极点」
+      // 柱子战：通用系列按 PILLAR_HIDDEN_GENERIC_CRAFT_IDS 过滤（目前为空 = 三张通用都能用）
       const generic = pillar
         ? this.genericBondCrafts.filter((c) => !PILLAR_HIDDEN_GENERIC_CRAFT_IDS.includes(Number(c.id)))
         : this.genericBondCrafts;
@@ -842,8 +856,8 @@ const App = {
           if (!this.matchesClassFilter(s.class, this.exclusionClass)) return false;
           if (this.exclusionRarity !== "all" && Number(s.rarity) !== Number(this.exclusionRarity)) return false;
           const b = this.box[s.id];
-          if (this.exclusionMaxBond === "max" && !(b && b.maxBond)) return false;
-          if (this.exclusionMaxBond === "notMax" && b && b.maxBond) return false;
+          if (this.exclusionMaxBond === "max" && !this.bondAtCap(b)) return false;
+          if (this.exclusionMaxBond === "notMax" && this.bondAtCap(b)) return false;
           return true;
         }),
         this.exclusionSortBy,
@@ -896,6 +910,7 @@ const App = {
       this.cnUnavailableCraftIds = (info && info.cnUnavailableBondCeIds) || [];
       this.cnUnavailableServantIds = (info && info.cnUnavailableServantIds) || [];
       this.genericParticipatingCraftIds = (info && info.genericParticipatingCraftIds) || [];
+      this.genericCraftLimits = (info && info.genericCraftLimits) || {};
       this.nonParticipatingCraftIds = (info && info.nonParticipatingCraftIds) || [];
       this.costumeNames = costumeNames || {};
       this.excludedServants = (exclusions && exclusions.servants) || [];
@@ -3603,6 +3618,17 @@ const App = {
       if (!b) return false;
       return Number(b.bondRank || 0) > 0 && Number(b.bondMaxRank || 0) > 0;
     },
+    /**
+     * 是否**真的满绊**（当前等级 ≥ 上限）。筛选「满绊 / 未满绊」按这个算，而不是按 `maxBond` 标记：
+     * 15/16 这种 Lv15+ 但还没到上限的，标记为真（要吃 25%），但牵绊仍会累积，不算满绊。
+     * 没填等级（老数据 / 纯手勾）⇒ 退回用户勾的满绊标记。
+     */
+    bondAtCap(b) {
+      const rank = Number((b && b.bondRank) || 0);
+      const max = Number((b && b.bondMaxRank) || 0);
+      if (rank > 0 && max > 0) return rank >= max;
+      return !!(b && b.maxBond);
+    },
     toggleOwned(id) {
       if (this.dragClickSuppressed()) return;
       const b = this.box[id];
@@ -3837,6 +3863,7 @@ const App = {
       this.cnUnavailableCraftIds = (info && info.cnUnavailableBondCeIds) || [];
       this.cnUnavailableServantIds = (info && info.cnUnavailableServantIds) || [];
       this.genericParticipatingCraftIds = (info && info.genericParticipatingCraftIds) || this.genericParticipatingCraftIds || [];
+      this.genericCraftLimits = (info && info.genericCraftLimits) || this.genericCraftLimits || {};
       this.nonParticipatingCraftIds = (info && info.nonParticipatingCraftIds) || this.nonParticipatingCraftIds || [];
       this.customCrafts = customCrafts || [];
       this.liveData = { servants: servants || [], bondCrafts: bondCrafts || [], allCrafts: allCrafts || [] };
@@ -3940,8 +3967,8 @@ const App = {
         const b = this.box[s.id] || {};
         if (this.boxFilter.owned === "owned" && !b.checked) return false;
         if (this.boxFilter.owned === "notOwned" && b.checked) return false;
-        if (this.boxFilter.maxBond === "max" && !b.maxBond) return false;
-        if (this.boxFilter.maxBond === "notMax" && b.maxBond) return false;
+        if (this.boxFilter.maxBond === "max" && !this.bondAtCap(b)) return false;
+        if (this.boxFilter.maxBond === "notMax" && this.bondAtCap(b)) return false;
         return true;
       });
     },
@@ -5267,6 +5294,73 @@ const App = {
       if (this.isGenericCraft(c)) return this.genericParticipatingSet.has(id);
       return !this.nonParticipatingCraftSet.has(id);
     },
+    /** 这张通用礼装的自动布置上限（用户没设置就用默认值）；非通用礼装返回 0 */
+    genericCraftLimitOf(craftId) {
+      const cid = Number(craftId);
+      const def = GENERIC_CRAFT_LIMIT_DEFS[cid];
+      if (!def) return 0;
+      const raw = Number((this.genericCraftLimits || {})[String(cid)]);
+      const n = Number.isFinite(raw) ? Math.trunc(raw) : def.def;
+      return Math.max(0, Math.min(def.max, n));
+    },
+    /** 上限菜单里的可选项（0..硬上限） */
+    genericLimitOptions(craftId) {
+      const def = GENERIC_CRAFT_LIMIT_DEFS[Number(craftId)];
+      if (!def) return [];
+      const out = [];
+      for (let n = 0; n <= def.max; n += 1) out.push(n);
+      return out;
+    },
+    /** 这张礼装有没有「自动搜索布置上限」可设（目前是四张通用系列：-10 / -20 / -21 / -22） */
+    hasGenericCraftLimit(craft) {
+      const cid = Number(craft && craft.id !== undefined ? craft.id : craft);
+      return Boolean(GENERIC_CRAFT_LIMIT_DEFS[cid]);
+    },
+    /** 发给引擎的上限表（四张都带，值已按界面设置夹紧） */
+    requestGenericCraftLimits() {
+      const out = {};
+      for (const key of Object.keys(GENERIC_CRAFT_LIMIT_DEFS)) {
+        out[String(key)] = this.genericCraftLimitOf(key);
+      }
+      return out;
+    },
+    /** 右键礼装：打开小菜单（参与自动 + 通用系列的布置上限） */
+    openCraftSettingMenu(e, item) {
+      if (!item || item.craftType !== "bond") return;
+      this.contextMenu = {
+        visible: true,
+        x: Math.max(4, Math.min(e.clientX, (window.innerWidth || 800) - 240)),
+        y: Math.max(4, Math.min(e.clientY, (window.innerHeight || 600) - 280)),
+        slotIndex: null,
+        target: "craft-setting",
+        craftId: Number(item.id),
+      };
+    },
+    craftForMenu() {
+      const cid = this.contextMenu && this.contextMenu.craftId;
+      if (cid === null || cid === undefined) return null;
+      return this.craftById(cid) || null;
+    },
+    async ctxToggleCraftParticipation() {
+      const c = this.craftForMenu;
+      if (c) await this.toggleCraftAutoParticipation(c);
+      this.closeContextMenu();
+    },
+    async setGenericCraftLimit(craftId, limit) {
+      const cid = Number(craftId);
+      const def = GENERIC_CRAFT_LIMIT_DEFS[cid];
+      if (!def) return;
+      const n = Math.max(0, Math.min(def.max, Math.trunc(Number(limit))));
+      const next = Object.assign({}, this.genericCraftLimits || {});
+      next[String(cid)] = n;
+      this.genericCraftLimits = next;
+      this.closeContextMenu();
+      try {
+        this.genericCraftLimits = await window.fgo.setGenericBondLimits(plainClone(next));
+      } catch (err) {
+        alert("保存通用礼装布置上限失败：" + (err && err.message ? err.message : String(err)));
+      }
+    },
     async toggleCraftAutoParticipation(c) {
       if (!c || c.craftType !== "bond") return;
       const id = Number(c.id);
@@ -5383,6 +5477,7 @@ const App = {
         excludedServantIds: Array.from(new Set([...this.excludedServants, ...this.simpleExcludedServants].map(Number))),
         excludedCraftIds: Array.from(new Set([...manualExcludedCraftIds, ...cnUnavailableCraftIds, ...genericNotParticipatingIds, ...nonParticipatingIds, ...(this.pillarExcludedCraftIds || [])])),
         supportExcludedCraftIds: Array.from(new Set(supportExcludedCraftIds)),
+        genericCraftLimits: this.requestGenericCraftLimits(),
         activityBonus: 0,
         teaBonus: 1,
         topN: Number(this.resultSettings.resultTopN) || 200,
@@ -5473,6 +5568,7 @@ const App = {
         excludedServantIds: Array.from(new Set([...this.excludedServants, ...this.simpleExcludedServants].map(Number))),
         excludedCraftIds: Array.from(new Set([...manualExcludedCraftIds, ...cnUnavailableCraftIds, ...genericNotParticipatingIds, ...nonParticipatingIds, ...(this.pillarExcludedCraftIds || [])])),
         supportExcludedCraftIds: Array.from(new Set(supportExcludedCraftIds)),
+        genericCraftLimits: this.requestGenericCraftLimits(),
         activityBonus: 0,
         teaBonus: 1,
         topN: Number(this.resultSettings.resultTopN) || 200,
@@ -6936,7 +7032,7 @@ const App = {
             class="pick-card"
             :class="overlay.target === 'servant' ? 'servant-pick' : ''"
             @click="overlay.target === 'servant' ? chooseServant(overlay.slotIndex, item.id) : chooseCraft(overlay.slotIndex, item.id, overlay.craftIndex || 0)"
-            @contextmenu.prevent="overlay.target === 'servant' ? openOverlayServantContext($event, item) : (overlay.target === 'craft' ? toggleCraftAutoParticipation(item) : null)"
+            @contextmenu.prevent="overlay.target === 'servant' ? openOverlayServantContext($event, item) : (overlay.target === 'craft' ? openCraftSettingMenu($event, item) : null)"
             @mouseenter="overlay.target === 'servant' ? showHover($event, item) : null"
             @mousemove="overlay.target === 'servant' ? moveHover($event) : null"
             @mouseleave="hideHover"
@@ -6995,7 +7091,7 @@ const App = {
             <div v-if="cellState('owned', s.id)" class="box-owned-mark">✔</div>
             <div class="box-sn">{{ s.collectionNo }}</div>
 
-            <div v-if="cellState('owned', s.id)" class="box-maxbond" :class="{ active: box[s.id].maxBond && box[s.id].switch1, full: box[s.id].maxBond && !box[s.id].switch1 }" @click.stop="toggleMaxBond(s.id)" :title="box[s.id].maxBond ? (box[s.id].switch1 ? '满绊 · 参与25%全队加成' : '满绊 · 未启用25%加成') : '满绊标记'">绊</div>
+            <div v-if="cellState('owned', s.id)" class="box-maxbond" :class="{ active: box[s.id].maxBond && box[s.id].switch1, full: box[s.id].maxBond && !box[s.id].switch1 }" @click.stop="toggleMaxBond(s.id)" :title="box[s.id].maxBond ? (bondAtCap(box[s.id]) ? (box[s.id].switch1 ? '满绊 · 已到上限 · 参与25%全队加成' : '满绊 · 已到上限 · 未启用25%加成') : 'Lv15+ · 未到上限，牵绊仍可累积 · 参与25%全队加成') : '满绊标记'">{{ box[s.id].maxBond ? (bondAtCap(box[s.id]) ? '满绊' : 'Lv15+') : '绊' }}</div>
           </div>
         </div>
       </div>
@@ -7962,6 +8058,24 @@ const App = {
         <div class="ctx-item" @click="setVerificationMode('full')">
           {{ verificationMode === 'full' ? '✅ ' : '' }}完整模式（全量静态数据）
         </div>
+      </template>
+      <template v-else-if="contextMenu.target === 'craft-setting'">
+        <div class="ctx-item" @click="ctxToggleCraftParticipation">
+          {{ craftForMenu && isCraftParticipating(craftForMenu) ? '✅ ' : '' }}参与自动搜索
+        </div>
+        <template v-if="craftForMenu && hasGenericCraftLimit(craftForMenu)">
+          <div class="ctx-sep"></div>
+          <div class="ctx-label">自动搜索布置上限</div>
+          <div class="ctx-options">
+            <button
+              v-for="n in genericLimitOptions(craftForMenu.id)"
+              :key="n"
+              class="ctx-opt"
+              :class="{ active: genericCraftLimitOf(craftForMenu.id) === n }"
+              @click.stop="setGenericCraftLimit(craftForMenu.id, n)"
+            >{{ n }}</button>
+          </div>
+        </template>
       </template>
       <template v-else-if="contextMenu.target === 'feedback-mode'">
         <div class="ctx-item" @click="setFeedbackMode('brief')">

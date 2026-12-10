@@ -62,6 +62,40 @@ export function createMetaDomain({ sql }) {
     return getGenericBondParticipation();
   }
 
+  /**
+   * 通用礼装的「自动搜索布置上限」（键：-10 / -20 / -21 / -22，值：份数）。
+   * 只存用户改过的项；没存的键由界面按默认值处理。
+   */
+  function getGenericBondLimits() {
+    try {
+      const raw = getMetaValue("generic_bond_limits");
+      const obj = JSON.parse(raw || "{}");
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+      const out = {};
+      for (const [k, v] of Object.entries(obj)) {
+        const id = Number(k);
+        const n = Number(v);
+        if (Number.isFinite(id) && Number.isFinite(n)) out[String(id)] = Math.max(0, Math.trunc(n));
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function setGenericBondLimits(limits) {
+    const out = {};
+    if (limits && typeof limits === "object" && !Array.isArray(limits)) {
+      for (const [k, v] of Object.entries(limits)) {
+        const id = Number(k);
+        const n = Number(v);
+        if (Number.isFinite(id) && Number.isFinite(n)) out[String(id)] = Math.max(0, Math.trunc(n));
+      }
+    }
+    setMetaValue("generic_bond_limits", JSON.stringify(out));
+    return getGenericBondLimits();
+  }
+
   function getNonParticipatingCraftIds() {
     try {
       const raw = getMetaValue("non_participating_craft_ids");
@@ -87,6 +121,8 @@ export function createMetaDomain({ sql }) {
     setServerRegion,
     getGenericBondParticipation,
     setGenericBondParticipation,
+    getGenericBondLimits,
+    setGenericBondLimits,
     getNonParticipatingCraftIds,
     setNonParticipatingCraftIds,
   };

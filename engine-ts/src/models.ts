@@ -174,6 +174,27 @@ export class SupportConfig {
   }
 }
 
+/**
+ * 通用系列礼装的「自动搜索布置上限」（2026-12-10 用户定）：
+ *   -10 通用5%：最高 5、默认 5；-20 通用英灵肖像：最高 2、默认 1；
+ *   -21 通用英灵逢魔：最高 1、默认 1；-22 通用英灵极点：最高 6、默认 2。
+ * 只约束**自动搜索**的布置数量，手动放到槽位上的照算。
+ */
+export const GENERIC_CRAFT_LIMIT_DEFAULTS: Readonly<Record<number, number>> = {
+  [-10]: 5,
+  [-20]: 1,
+  [-21]: 1,
+  [-22]: 2,
+};
+export const GENERIC_CRAFT_LIMIT_MAX: Readonly<Record<number, number>> = {
+  [-10]: 5,
+  [-20]: 2,
+  [-21]: 1,
+  [-22]: 6,
+};
+/** 助战礼装「迦勒底午茶时光」：在队时通用5%的自动上限 -1（不低于 0） */
+export const CHALDEA_TEA_CRAFT_ID = 9403520;
+
 export class CalculationRequest {
   box: BoxServant[] = [];
   fixed_servants: FixedServant[] = [];
@@ -221,6 +242,13 @@ export class CalculationRequest {
   craft_alternatives = false;
   candidate_pool_size = 30;
   craft_pool_size = 50;
+  /**
+   * 通用系列礼装的**自动布置上限**（键：-10 / -20 / -21 / -22）。
+   * 界面「礼装右键菜单」里可以调；没传时用默认值。只约束自动搜索，手动放置不受限。
+   */
+  generic_craft_limits: Map<number, number> = new Map(
+    Object.entries(GENERIC_CRAFT_LIMIT_DEFAULTS).map(([k, v]) => [Number(k), v] as [number, number]),
+  );
   top_n = 20;
   timeout_ms = 10000;
   target_servant_id: number | null = null;
@@ -392,6 +420,22 @@ export function parseRequest(data: AnyRec): CalculationRequest {
   req.timeout_ms = asInt(data["timeoutMs"] ?? 10000, 10000) || 10000;
   req.candidate_pool_size = asInt(data["candidatePoolSize"] ?? 30, 30) || 30;
   req.craft_pool_size = asInt(data["craftPoolSize"] ?? 10, 10) || 10;
+  // 通用系列礼装的自动布置上限（界面右键菜单设置；缺省用默认值，逐个夹到硬上限）
+  const rawCraftLimits = data["genericCraftLimits"];
+  req.generic_craft_limits = new Map<number, number>();
+  for (const [key, def] of Object.entries(GENERIC_CRAFT_LIMIT_DEFAULTS)) {
+    const cid = Number(key);
+    const hardMax = GENERIC_CRAFT_LIMIT_MAX[cid] ?? def;
+    let n = def;
+    if (rawCraftLimits && typeof rawCraftLimits === "object" && !Array.isArray(rawCraftLimits)) {
+      const raw = (rawCraftLimits as Record<string, any>)[String(cid)];
+      if (raw !== undefined && raw !== null && raw !== "") {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) n = Math.trunc(parsed);
+      }
+    }
+    req.generic_craft_limits.set(cid, Math.max(0, Math.min(hardMax, n)));
+  }
   // 同分礼装替换（默认关；界面「计算设置」里的开关）
   req.craft_alternatives = asBool(data["craftAlternatives"], false);
 

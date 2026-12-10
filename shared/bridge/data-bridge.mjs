@@ -37,6 +37,7 @@ export function createDataBridge({ domain, platform = {} }) {
       cnUnavailableBondCeIds: meta.getCnUnavailableBondCeIds(),
       cnUnavailableServantIds: meta.getCnUnavailableServantIds(),
       genericParticipatingCraftIds: meta.getGenericBondParticipation(),
+      genericCraftLimits: meta.getGenericBondLimits(),
       nonParticipatingCraftIds: meta.getNonParticipatingCraftIds(),
       activeAccount: accounts.getActiveAccount(),
     }),
@@ -57,6 +58,10 @@ export function createDataBridge({ domain, platform = {} }) {
     setGenericBondParticipation: (ids) => {
       meta.setGenericBondParticipation(ids || []);
       return meta.getGenericBondParticipation();
+    },
+    setGenericBondLimits: (limits) => {
+      meta.setGenericBondLimits(limits || {});
+      return meta.getGenericBondLimits();
     },
     setNonParticipatingCraftIds: (ids) => {
       meta.setNonParticipatingCraftIds(ids || []);
@@ -132,6 +137,7 @@ export const WRITE_METHODS = new Set([
   "setActiveAccount",
   "setServerRegion",
   "setGenericBondParticipation",
+  "setGenericBondLimits",
   "setNonParticipatingCraftIds",
   "saveUserBox",
   "resetUserBox",
