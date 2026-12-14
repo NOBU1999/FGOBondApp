@@ -46,6 +46,7 @@ fix(data): 修复升级后随包数据不刷新
 ```bash
 npm run test:contracts   # 接口契约（界面 ↔ 宿主 ↔ 引擎）
 npm run test:hosts       # 桌面端与移动端两套宿主的同一批用例
+npm run test:engine      # 引擎零件级断言（需要 db/game.db）
 npm run check:platform   # 平台专属代码泄漏检查
 ```
 
