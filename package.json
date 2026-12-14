@@ -26,14 +26,13 @@
     "build:all": "node scripts/build_all.mjs",
     "android:keystore": "node scripts/android/create_keystore.cjs"
   },
-  "dependencies": {},
   "devDependencies": {
     "@capacitor/android": "^8.5.2",
     "@capacitor/cli": "^8.5.2",
     "@capacitor/core": "^8.5.2",
     "@capacitor/filesystem": "^8.1.0",
     "@types/node": "^26.6.5",
-    "electron": "latest",
+    "electron": "44.12.2",
     "electron-builder": "latest",
     "esbuild": "^0.28.2",
     "sql.js": "^1.13.0",
