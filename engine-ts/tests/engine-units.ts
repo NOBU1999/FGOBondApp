@@ -33,6 +33,7 @@ import {
   rebaseAlt,
   defaultTripRecheckCount,
   relaxedScoreUpperBound as relaxedScoreUpperBoundRef,
+  rememberTeamKey,
   type SearchHooks,
 } from "../src/search.ts";
 import { generateCraftCombinationsWithCost } from "../src/pool.ts";
@@ -1456,6 +1457,69 @@ check(
     require_(!pillar.crafts.has(lateCraftId), `编号 > 2509 的礼装不该进柱子战（${lateCraftId}）`);
     require_(jp.crafts.has(lateCraftId), `编号 > 2509 的礼装在主表里应当存在（${lateCraftId}）`);
   }
+});
+
+// ---------------- 2026-12-12 超级模式长跑崩掉（Set maximum size exceeded） ----------------
+check(
+  "seen_team_cap",
+  "已评估队伍去重集合有上限：到顶丢最早的、重复键仍被认出、不会无限涨（V8 Set 硬上限 16,777,216）",
+)(async () => {
+  const seen = new Set<string>();
+  const cap = 50;
+  for (let i = 0; i < 20; i += 1) {
+    require_(rememberTeamKey(seen, "k" + i, cap) === true, `第 ${i} 条应是新键`);
+  }
+  require_(rememberTeamKey(seen, "k0", cap) === false, "重复键应返回 false");
+  require_(seen.size === 20, `去重集合条数应保持 20（实际 ${seen.size}）`);
+  for (let i = 20; i < 300; i += 1) rememberTeamKey(seen, "k" + i, cap);
+  require_(seen.size <= cap, `超过上限后集合不该继续涨（size=${seen.size} cap=${cap}）`);
+  require_(!seen.has("k0") && !seen.has("k1"), "最早插入的键应被丢掉");
+  require_(seen.has("k299"), "最新插入的键必须还在");
+});
+
+check(
+  "partial_result_on_crash",
+  "搜索中途抛错时：返回已算出的部分结果（status=partial + interrupted），而不是整趟失败",
+  { needsCtx: true },
+)(async () => {
+  const ctx = await loadCtx();
+  const servantIds = [...ctx.servants.values()]
+    .map((s) => s.id)
+    .sort((a, b) => a - b)
+    .slice(0, 60);
+  require_(servantIds.length >= 20, `种子库从者太少（${servantIds.length}）`);
+  const req = parseRequest({
+    box: servantIds.map((sid) => ({ id: sid, stage: "fourth", maxBond: false })),
+    mode: "crown",
+    crownPositions: ["front_left", "front_right"],
+    costLimit: 116,
+    topN: 20,
+    timeoutMs: 20000,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+  });
+  let evaluated = 0;
+  let thrown = false;
+  const res = await searchTopTeams(ctx, req, null, null, {
+    afterEvaluate: ({ total }) => {
+      evaluated = total;
+      // 等已经评估过若干支队伍再抛，确保 bestBySet 里确实有东西
+      if (total === 30) {
+        thrown = true;
+        throw new Error("probe-crash");
+      }
+    },
+  });
+  require_(thrown, `评估钩子没触发到 30 支（只到 ${evaluated}）`);
+  require_(res && res.status === "partial", `应当返回 partial（实际 ${res && res.status}）`);
+  require_(res && res.interrupted === true, "应带 interrupted 标记");
+  require_(Array.isArray(res.top20) && res.top20.length > 0, "应带回已算出的队伍");
+  require_(
+    Array.isArray(res.top20) && res.top20.every((it: any) => it && Array.isArray(it.team) && it.team.length > 0),
+    "带回来的每一行都要有 team",
+  );
 });
 
 export { CHECKS };

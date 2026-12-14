@@ -5822,6 +5822,9 @@ const App = {
           truncated: !!result.truncated,
           // 超级模式：本次是不是"用户中途停止"得到的部分结果
           partial: result.status === "partial",
+          // 引擎中途崩了（内存/内部上限等）但把已算出的结果带回来了（见引擎 searchTopTeams 兜底）
+          interrupted: !!result.interrupted,
+          interruptedMessage: result.interruptedMessage || "",
           superLevel: this.superOn ? Number(this.superLevel) : 0,
         };
         // 「保存计算结果」用的快照：存界面**看到的这一份**（含被合并进来的种子预设行），
@@ -6785,7 +6788,10 @@ const App = {
           🚀 超级模式 ×{{ lastSearchStats.superLevel }}：不设时间上限、按最大范围搜索
           <span class="text-muted">（范围越大越慢；中途点"停止"已算出的结果会保留）</span>
         </div>
-        <div v-if="lastSearchStats && lastSearchStats.partial" class="search-stats warn">
+        <div v-if="lastSearchStats && lastSearchStats.interrupted" class="search-stats warn">
+          ⚠️ 本次计算中途中断（{{ lastSearchStats.interruptedMessage || '引擎内部上限' }}）：下面是**中断前已经算出来**的结果，没有丢
+        </div>
+        <div v-if="lastSearchStats && lastSearchStats.partial && !lastSearchStats.interrupted" class="search-stats warn">
           ⏹ 你在中途点了停止：下面是**已经算出来并排好序**的部分结果，没有丢
         </div>
         <div v-if="lastSearchStats && lastSearchStats.truncated && !lastSearchStats.partial" class="search-stats warn">

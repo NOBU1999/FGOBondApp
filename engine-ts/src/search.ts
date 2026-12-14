@@ -124,6 +124,42 @@ export const EVENT_GUARANTEE_CAP = 5;
 export const EVENT_GUARANTEE_FLOOR_ALWAYS = 0.5;
 export const EVENT_GUARANTEE_FLOOR_OPTIONAL = 0.2;
 
+/**
+ * 「已评估过的队伍」去重集合的条数上限（2026-12-12 玩家报错后加）。
+ *
+ * 为什么必须有上限：这个集合原本只增不减。超级模式「不设限」会一直算下去，
+ * 集合每分钟涨十几万到几十万条，一条字符串约 0.3~0.5 KB ⇒ 内存跟着涨；
+ * 而 JS 引擎对 Set 有硬上限 **16,777,216 条**（2²⁴），超了直接抛
+ * `RangeError: Set maximum size exceeded`，整次计算失败（玩家在 0.4.2 上撞的就是这个）。
+ *
+ * 上限取 100 万：内存峰值约 0.3~0.4 GB，桌面/手机都扛得住。
+ * 去重只影响「少重复算同一支队」，不影响结果正确性；到顶后按插入顺序丢掉最早的，
+ * 相当于只保留「最近 100 万支」的去重窗口。
+ */
+export const SEEN_TEAM_CAP = 1_000_000;
+
+/** 到上限时一次丢掉的条数（批量丢，避免每条都重新散列） */
+const SEEN_TRIM_BATCH = 100_000;
+
+/**
+ * 把一支「已评估过的队伍」记进去重集合。返回 false = 之前已经记过（跳过这支队）。
+ * 到上限时先丢掉最早的一批再记，保证集合大小永远低于 V8 的 Set 硬上限。
+ */
+export function rememberTeamKey(seen: Set<string>, key: string, cap = SEEN_TEAM_CAP): boolean {
+  if (seen.has(key)) return false;
+  if (seen.size >= cap) {
+    const drop = Math.max(1, Math.min(SEEN_TRIM_BATCH, cap));
+    const it = seen.values();
+    for (let i = 0; i < drop; i += 1) {
+      const next = it.next();
+      if (next.done) break;
+      seen.delete(next.value);
+    }
+  }
+  seen.add(key);
+  return true;
+}
+
 /** 超级模式的覆盖倍数（1.0 = 普通档位）；受平台上限约束（手机端最高 ×5） */
 export function superMult(req: CalculationRequest): number {
   const raw = Number((req as any).super_mode ?? 0) || 0;
@@ -228,6 +264,11 @@ export interface SearchHooks {
    * 回答"某支队为什么没被找到"的第一件事：那几个人到底进没进池。
    */
   onPool?: (info: { ids: number[]; cap: number; forced: number[]; bonusQuota: number }) => void;
+  /**
+   * 每评估完一支队伍后回调一次（诊断 / 测试用；生产不传）。
+   * 用来验证"中途抛错要能带着已算出的结果返回"这条兜底（见 searchTopTeams 包装）。
+   */
+  afterEvaluate?: (info: { total: number }) => void;
   /**
    * 每隔多少毫秒「让出一次事件循环」。
    *
@@ -1192,12 +1233,18 @@ export function solutionDict(result: any, rank: number): any {
 // ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
-export async function searchTopTeams(
+/** 崩了之后还能捞回多少：把「已评估的最好结果」交给外层兜底（见 searchTopTeams 包装） */
+interface SearchSink {
+  bestBySet: Map<string, Entry> | null;
+}
+
+async function searchTopTeamsCore(
   ctx: DataContext,
   req: CalculationRequest,
   progress: ((msg: string) => void) | null = null,
   shouldCancel: (() => boolean) | null = null,
   hooks: SearchHooks | null = null,
+  sink: SearchSink | null = null,
 ): Promise<any> {
   const start = nowSec();
 
@@ -1577,6 +1624,8 @@ export async function searchTopTeams(
         : [];
 
   const bestBySet = new Map<string, Entry>();
+  // 崩了以后外层要能拿它捞部分结果（超长搜索撞内存/引擎上限时，别把整趟结果丢掉）
+  if (sink) sink.bestBySet = bestBySet;
   bestSize = () => bestBySet.size;
   const enumTraitCids = new Set<number>();
   const dpCache = new Map<string, [RelaxedPlayer[], Map<number, number>, DpCombos]>();
@@ -2107,13 +2156,15 @@ export async function searchTopTeams(
               team.support_second_craft_id,
             ],
           ]);
-          if (seen.has(key)) {
+          // 去重窗口有上限（见 SEEN_TEAM_CAP）：到顶只丢最早的，不再无限涨、也不会撞 V8 的 Set 上限
+          if (!rememberTeamKey(seen, key)) {
             continue;
           }
-          seen.add(key);
 
           const metrics = calculateTeamMetrics(ctx, team);
           evaluatedTotal += 1;
+          // 诊断 / 测试用钩子（生产不传，开销是一次可选链判断）
+          if (hooks?.afterEvaluate) hooks.afterEvaluate({ total: evaluatedTotal });
           const [score, rankKey] = scoreFromMetrics(metrics, team, metrics.multipliers);
 
           const old = bestBySet.get(servantSetKey);
@@ -3222,4 +3273,69 @@ export async function searchTopTeams(
       optimizeProcessed,
     },
   };
+}
+
+/**
+ * 对外入口：正常走完就原样返回；万一搜索中途抛错（内存不够、引擎内部上限等），
+ * 把**已经算出来的最好结果**打包成 partial 返回，不让整趟计算白跑。
+ * 一支都没算出来时仍按原样抛错（错误信息照旧交给界面）。
+ */
+export async function searchTopTeams(
+  ctx: DataContext,
+  req: CalculationRequest,
+  progress: ((msg: string) => void) | null = null,
+  shouldCancel: (() => boolean) | null = null,
+  hooks: SearchHooks | null = null,
+): Promise<any> {
+  const start = nowSec();
+  const sink: SearchSink = { bestBySet: null };
+  try {
+    return await searchTopTeamsCore(ctx, req, progress, shouldCancel, hooks, sink);
+  } catch (err: any) {
+    const set = sink.bestBySet;
+    if (!set || set.size === 0) throw err;
+    const message = String((err && err.message) || err || "计算中断");
+    if (progress) {
+      try {
+        progress(`⚠️ 计算中断（${message}）：已返回中断前算出的 ${Math.min(set.size, req.top_n)} 队`);
+      } catch {
+        /* 进度回调自身报错不影响结果 */
+      }
+    }
+    const entries = [...set.values()]
+      .sort((a, b) =>
+        rankKeyGreater(a.rank_key, b.rank_key) ? -1 : rankKeyGreater(b.rank_key, a.rank_key) ? 1 : 0,
+      )
+      .slice(0, req.top_n);
+    const top20: any[] = [];
+    for (const entry of entries) {
+      try {
+        const evaluated = evaluateTeam(ctx, entry.team);
+        top20.push(solutionDict(evaluated, top20.length + 1));
+      } catch {
+        /* 单队重算失败就跳过，别再把整趟拖垮 */
+      }
+    }
+    if (!top20.length) throw err;
+    return {
+      status: "partial",
+      interrupted: true,
+      interruptedMessage: message,
+      totalCandidates: set.size,
+      poolSize: 0,
+      poolCombos: 0,
+      top20,
+      sortMode: req.sort_mode,
+      truncated: true,
+      _elapsed: pyRound(nowSec() - start, 3),
+      _processed: 0,
+      _verifyPhase: {
+        firstProcessed: 0,
+        secondRan: false,
+        secondProcessed: 0,
+        refineProcessed: 0,
+        optimizeProcessed: 0,
+      },
+    };
+  }
 }
