@@ -1459,7 +1459,7 @@ const App = {
       return "普通";
     },
     /**
-     * 档位 → 时间预算（毫秒）。**唯一来源**：以前这份表在 buildPayload / buildPresetPayload
+     * 档位 → 时间预算（毫秒）。**唯一来源**：以前这份表在 buildPayload
      * 各抄了一份，加档位时容易改漏一处。
      * 预算只决定"引擎的计划量 + 等待上限"：计划算完就返回，不会等满。
      */
@@ -5618,110 +5618,9 @@ const App = {
           enabled: true,
         }));
     },
-    buildPresetPayload(preset) {
-      const mode = preset.mode || this.mode;
-      const box = this.ownedServants.map((s) => {
-        const b = this.box[s.id];
-        const f = this.bondFlagsFor(b);          // 按牵绊等级推导（规则见 bondFlagsFor）
-        return {
-          id: s.id,
-          stage: b.stage,
-          maxBond: f.maxBond,
-          bondSwitch1: f.switch1,
-          bondSwitch2: f.switch2,
-          personalBonus: Number(b.personalBonus || 0) / 100,
-          auraBonus: this.auraBonusForPayload(s.id, b, mode),
-          // 玛修 Cost 覆盖：按**预设自己的模式**判（柱子战预设固定 16），其余照 Box 里的 0/16
-          costOverride: this.costOverrideForPayload(s.id, b, mode),
-        };
-      });
-      const crownClass = preset.crownClass || this.crownClass;
-      const presetCrownMode = mode === "crown" || mode === "pillar";
-      const crownPositions = presetCrownMode ? (preset.crownPositions || []) : [];
-      const support = {
-        position: preset.supportPosition || "front_right",
-        servantId: preset.supportId || null,
-        craftId: preset.supportCraftId !== undefined && preset.supportCraftId !== null ? preset.supportCraftId : null,
-        secondCraftId: presetCrownMode && preset.supportSecondCraftId !== undefined && preset.supportSecondCraftId !== null ? preset.supportSecondCraftId : null,
-      };
-      const manualExcludedCraftIds = (Array.isArray(this.excludedCrafts) ? this.excludedCrafts : []).map(Number);
-      const effectiveRegion = this.effectiveServerRegion || this.serverRegion || "jp";
-      const cnUnavailableCraftIds = (effectiveRegion === "cn" ? (this.cnUnavailableCraftIds || []) : []).map(Number);
-      const genericNotParticipatingIds = this.genericBondCrafts
-        .filter((c) => !this.isCraftParticipating(c))
-        .map((c) => Number(c.id));
-      const nonParticipatingIds = (Array.isArray(this.nonParticipatingCraftIds) ? this.nonParticipatingCraftIds : []).map(Number);
-      const supportExcludedCraftIds = [...cnUnavailableCraftIds, ...genericNotParticipatingIds, ...nonParticipatingIds, ...(this.pillarExcludedCraftIds || [])];
-      return {
-        box,
-        mode: mode === "pillar" ? "pillar" : (presetCrownMode ? "crown" : "normal"),
-        serverRegion: effectiveRegion,
-        classGroup: mode === "crown" && crownClass && crownClass !== "all" ? crownClass : null,
-        crownPositions,
-        crownServantIds: presetCrownMode ? this.crownRosterForMode(mode).map(Number) : [],
-        crownAutoServants: !!(presetCrownMode && this.crownAutoServants),
-        mainStoryBondBonus: mode === "pillar" ? 0.2 : 0,
-        // 预设重算 / 用预设播种时同样要把自定义礼装带上（引擎读不到个人库）
-        customCrafts: this.payloadCustomCrafts(),
-        baseBond: Number(preset.baseBond !== undefined ? preset.baseBond : this.baseBond || 0),
-        sortMode: preset.sortMode === "points" ? "points" : "multiplier",
-        fixedServants: preset.fixedServants || [],
-        fixedCrafts: preset.fixedCrafts || [],
-        support,
-        costLimit: Number(preset.costLimit || this.costLimit),
-        strategy: preset.strategy || this.strategy,
-        targetServantId: this.strategy === "target_max" ? this.targetServantId : null,
-        excludedServantIds: Array.from(new Set([...this.excludedServants, ...this.simpleExcludedServants].map(Number))),
-        excludedCraftIds: Array.from(new Set([...manualExcludedCraftIds, ...cnUnavailableCraftIds, ...genericNotParticipatingIds, ...nonParticipatingIds, ...(this.pillarExcludedCraftIds || [])])),
-        supportExcludedCraftIds: Array.from(new Set(supportExcludedCraftIds)),
-        genericCraftLimits: this.requestGenericCraftLimits(),
-        activityBonus: 0,
-        teaBonus: 1,
-        topN: Number(this.resultSettings.resultTopN) || 200,
-        craftPoolSize: 60,
-        timeoutMs: this.timeoutForQuality(this.qualityMode),
-        neighborhood: this.neighborhood || "standard",
-        searchOrder: this.resultSettings.searchOrder === "servant" ? "servant" : "craft",
-        eventPriority: !!this.resultSettings.eventPriority,
-      };
-    },
-    isFullPreset(preset) {
-      return !!preset && Array.isArray(preset.fixedServants) && preset.fixedServants.length >= 5 && !!preset.supportId;
-    },
-    seedablePresets() {
-      return (this.presets || []).filter((p) => {
-        if (!this.isFullPreset(p)) return false;
-        if ((p.mode || "normal") !== this.mode) return false;
-        if (this.mode === "crown" && (p.crownClass || "all") !== this.crownClass) return false;
-        return true;
-      });
-    },
-    resultSortValue(r) {
-      // 排序口径跟搜索口径一致：默认按倍率；只有选了"按点数"且填了基础牵绊时才按点数
-      if (this.sortMode === "points" && Number(r.baseBond || 0) > 0) {
-        return Number(r.totalBondPoints || 0);
-      }
-      return Number(r.totalMultiplier || 0);
-    },
     /** 是否展示"预计牵绊点数"：没填基础牵绊时那个数只是固定加成部分，容易误导 */
     showsBondPoints(r) {
       return !!r && Number(r.baseBond || 0) > 0 && Number(r.totalBondPoints || 0) !== 0;
-    },
-    resultTeamKey(r) {
-      return JSON.stringify((r.team || []).map((m) => [m.position, m.servantId, m.craftId, m.secondCraftId]));
-    },
-    mergeRankResults(results) {
-      const seen = new Set();
-      const merged = [];
-      for (const r of results || []) {
-        const key = this.resultTeamKey(r);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(r);
-      }
-      merged.sort((a, b) => this.resultSortValue(b) - this.resultSortValue(a));
-      merged.forEach((r, i) => { r.rank = i + 1; });
-      return merged;
     },
     async cancelCalculation() {
       if (!this.calculating) return;
@@ -5794,20 +5693,7 @@ const App = {
         if (this.superPartial && !allResults.length) {
           this.error = "已停止：这次还没来得及算出任何队伍，下次可以多等一会儿再点停止";
         }
-        // 把你保存过的完整预设作为“种子队伍”一并计算并合并进结果，
-        // 避免完整预设因为搜索抽样/时间不足而完全不出现在结果里。
-        // ⚠️ 超级模式跳过这一步：它自己的搜索范围已经足够，再逐条跑一遍要多花好几倍时间。
-        for (const preset of (this.superOn ? [] : this.seedablePresets())) {
-          try {
-            const seedResult = await window.fgo.calculate(plainClone(this.buildPresetPayload(preset)));
-            if (seedResult && seedResult.verificationToken) this.verificationTokens.push(seedResult.verificationToken);
-            if (seedResult && seedResult.verificationTokenFull) this.verificationTokensFull.push(seedResult.verificationTokenFull);
-            allResults.push(...((seedResult && seedResult.top20) || []).slice(0, 3));
-          } catch (_) {
-            // 单个预设不兼容/超时不影响主结果
-          }
-        }
-        this.results = this.mergeRankResults(allResults);
+        this.results = allResults;
         this.craftOverride = {};
         this.craftAltOpen = null;
         this.totalCandidates = result.totalCandidates || this.results.length;
@@ -5829,7 +5715,7 @@ const App = {
           interruptedMessage: result.interruptedMessage || "",
           superLevel: this.superOn ? Number(this.superLevel) : 0,
         };
-        // 「保存计算结果」用的快照：存界面**看到的这一份**（含被合并进来的种子预设行），
+        // 「保存计算结果」用的快照：存界面**看到的这一份**，
         // 这样打开存档能原样重现，不需要重算。
         this.lastResultSnapshot = {
           results: plainClone(this.results),
@@ -6208,7 +6094,6 @@ const App = {
       }
       if (!tokens.length) return;
       try {
-        // 如果一次计算还合并了保存的“完整预设种子队伍”，会包含多段；
         // 每段一行，便于逐行复制与核对。
         await window.fgo.copyText(tokens.join("\n"));
         this.verificationCopied = true;
