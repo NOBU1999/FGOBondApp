@@ -3,6 +3,7 @@ import { FRONT_POSITIONS, MASH_SERVANT_ID } from "./models.ts";
 import { STAGES, STAGE_ORDER } from "./constants.ts";
 import { CraftInfo, DataContext, traitMaskOf, type ServantInfo } from "./calculator.ts";
 import { pySum } from "./pysum.ts";
+import { setBounded } from "./cacheWindow.ts";
 
 /** 对齐 `all(t in traits for t in group)` */
 export function matchTraitGroup(traits: Set<string>, group: string[]): boolean {
@@ -194,7 +195,7 @@ export function optimizeTeamStages(ctx: DataContext, team: TeamConfig): TeamConf
     const traitCrafts = effect.filter((c) => c.bonus_type === "trait" && c.is_bond_ce);
     const traitKey = traitCrafts.map((c) => c.id).sort((a, b) => a - b);
     cached = [traitCrafts, traitKey];
-    craftCache.set(craftSig, cached);
+    setBounded(craftCache, craftSig, cached);
   }
   const [traitCrafts, traitKey] = cached;
 
@@ -207,7 +208,7 @@ export function optimizeTeamStages(ctx: DataContext, team: TeamConfig): TeamConf
     let target: string | null | undefined = stageCache.get(cacheKey);
     if (target === undefined && !stageCache.has(cacheKey)) {
       target = stageTargetFor(ctx, p.servant_id, traitCrafts);
-      stageCache.set(cacheKey, target);
+      setBounded(stageCache, cacheKey, target);
     }
     if (target !== null && target !== undefined) p.stage = target;
   }

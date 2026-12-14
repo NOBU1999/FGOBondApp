@@ -3,6 +3,7 @@ import { pySum } from "./pysum.ts";
 import { POSITIONS, type BoxServant, type CalculationRequest } from "./models.ts";
 import { type DataContext, traitBenefitTable } from "./calculator.ts";
 import { craftComboActualCost, repeatableCraftIds } from "./relaxed.ts";
+import { setBounded } from "./cacheWindow.ts";
 import {
   GENERIC_BOND_CRAFT_IDS,
   clusterBonus,
@@ -608,7 +609,7 @@ export function filterSupportOptionsForTeam(
   }
   traitScores.sort((a, b) => b[0] - a[0] || b[1] - a[1] || a[2] - b[2]);
   for (const [, , cid] of traitScores.slice(0, 2)) result.push(cid);
-  cache.set(ckey, [...result]);
+  setBounded(cache, ckey, [...result]);
   return result;
 }
 
@@ -632,7 +633,7 @@ function servantCanMatchAny(ctx: DataContext, servantId: number, craft: any): bo
       }
     }
   }
-  cache.set(key, result);
+  setBounded(cache, key, result);
   return result;
 }
 

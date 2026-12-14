@@ -67,6 +67,7 @@ import {
 } from "./teamBuild.ts";
 import { attachCraftAlternatives } from "./craftAlternatives.ts";
 import { prepareBlueprint } from "./blueprint.ts";
+import { setBounded } from "./cacheWindow.ts";
 import {
   autoSupportCraftOptions,
   canonicalCombo,
@@ -537,7 +538,7 @@ export function supportMaxRelaxedAdd(
       if (total > best) best = total;
     }
   }
-  cache.set(skey, best);
+  setBounded(cache, skey, best);
   return best;
 }
 
@@ -2126,15 +2127,12 @@ async function searchTopTeamsCore(
           const sortedPlayers = [...team.players].sort((a, b) =>
             a.position < b.position ? -1 : a.position > b.position ? 1 : 0,
           );
-          const key = JSON.stringify([
-            sortedPlayers.map((p) => [p.position, p.servant_id, p.craft_id, p.second_craft_id]),
-            [
-              team.support_position,
-              team.support_servant_id,
-              team.support_craft_id,
-              team.support_second_craft_id,
-            ],
-          ]);
+          // 去重键：固定顺序的短字符串（实测比 JSON.stringify 每次省约 0.7µs，见 .temp bench-team-key.cjs）
+          let key = "";
+          for (const p of sortedPlayers) {
+            key += `${p.position},${p.servant_id},${p.craft_id},${p.second_craft_id};`;
+          }
+          key += `|${team.support_position},${team.support_servant_id},${team.support_craft_id},${team.support_second_craft_id}`;
           // 去重窗口有上限（见 SEEN_TEAM_CAP）：到顶只丢最早的，不再无限涨、也不会撞 V8 的 Set 上限
           if (!rememberTeamKey(seen, key)) {
             continue;

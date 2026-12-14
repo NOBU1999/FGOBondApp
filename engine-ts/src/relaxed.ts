@@ -2,6 +2,7 @@
 import { CalculationRequest } from "./models.ts";
 import { CraftInfo, DataContext } from "./calculator.ts";
 import { pySum } from "./pysum.ts";
+import { setBounded } from "./cacheWindow.ts";
 
 export const GENERIC_UNIVERSAL5_ID = -10;
 export const REPEATABLE_BOND_IDS: ReadonlySet<number> = new Set([GENERIC_UNIVERSAL5_ID]);
@@ -134,7 +135,7 @@ export function servantCanMatchCraftAnyStage(
       }
     }
   }
-  cache.set(key, result);
+  setBounded(cache, key, result);
   return result;
 }
 

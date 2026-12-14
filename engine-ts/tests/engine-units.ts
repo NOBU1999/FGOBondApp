@@ -46,6 +46,7 @@ import {
   usesPointsScoring,
 } from "../src/relaxed.ts";
 import { MASH_SERVANT_ID, POSITIONS } from "../src/models.ts";
+import { setBounded } from "../src/cacheWindow.ts";
 import { PlacedMember, TeamConfig } from "../src/team.ts";
 import { evaluateTeam } from "../src/evaluate.ts";
 import { downloadJsonGzip, downloadRangeRaw, downloadToCache, gunzipIfNeeded, normalizeEtag } from "../src/dataFetch.ts";
@@ -1610,6 +1611,22 @@ check(
     Math.abs(Number(back.bonusDetail?.frontlineBonus ?? -1) - 0.04) < 1e-12,
     `助战在前排时后排应有 +4%（实际 ${back.bonusDetail?.frontlineBonus}）`,
   );
+});
+
+// ---------------- 2026-12-14：ctx 级缓存加有界窗口 ----------------
+check(
+  "ctx_cache_bounded",
+  "ctx 级缓存有上限：到顶丢最早的一批、最新写入保留、更新已有键不触发淘汰",
+)(() => {
+  const cache = new Map<string, number>();
+  for (let i = 0; i < 30; i += 1) setBounded(cache, "k" + i, i, 10, 2);
+  require_(cache.size <= 10, `超过上限后缓存不该继续涨（size=${cache.size}）`);
+  require_(cache.has("k29") && cache.get("k29") === 29, "最新写入必须还在");
+  require_(!cache.has("k0"), "最早的一批应被丢掉");
+  const sizeBefore = cache.size;
+  setBounded(cache, "k29", 999, 10, 2);
+  require_(cache.get("k29") === 999, "更新已有键应覆盖");
+  require_(cache.size === sizeBefore, "更新已有键不该触发淘汰");
 });
 
 export { CHECKS };
