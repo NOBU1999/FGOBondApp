@@ -367,42 +367,13 @@ function* product(choices: number[][]): Generator<number[]> {
 }
 
 // ---------------------------------------------------------------------------
-// 助战选择 / 特性协同（对齐 _choose_support、_matches_any_trait_craft、_multi_trait_count）
+// 特性协同（对齐 _matches_any_trait_craft、_multi_trait_count）
+//
+// 2026-12-13：这里原来的 `chooseSupport`（助战位没指定从者时"挑图鉴号最小的那个"）
+// 整段删掉了。它会凭空给队伍塞一个跟 Box 无关、跟阵容无关的人，还会让全队吃到
+// 「助战在前排 +4%」和「助战礼装 +5%」。现在口径是：没指定助战从者 = 不借助战
+// （6 格全是自家位，见 blueprint.ts）。
 // ---------------------------------------------------------------------------
-export function chooseSupport(
-  ctx: DataContext,
-  req: CalculationRequest,
-  _usedServantIds: Set<number>,
-  _box: Map<number, BoxServant>,
-): number | null {
-  const anyReq = req as any;
-  let key = anyReq._supportChoiceKey as string | undefined;
-  if (key === undefined) {
-    const supportId = req.support ? req.support.servant_id : null;
-    key = `${supportId}|${req.class_group ?? ""}|${sortedKey(req.excluded_servant_ids)}`;
-    anyReq._supportChoiceKey = key;
-  }
-  const anyCtx = ctx as any;
-  if (!anyCtx._supportChoiceCache) anyCtx._supportChoiceCache = new Map<string, number | null>();
-  const cache: Map<string, number | null> = anyCtx._supportChoiceCache;
-  if (cache.has(key)) return cache.get(key)!;
-
-  if (req.support && req.support.servant_id !== null) {
-    const sid = req.support.servant_id;
-    const result =
-      ctx.servants.has(sid) && servantInClassGroup(ctx, sid, req.class_group) ? sid : null;
-    cache.set(key, result);
-    return result;
-  }
-  let best: number | null = null;
-  for (const sid of ctx.servants.keys()) {
-    if (req.excluded_servant_ids.has(sid)) continue;
-    if (!servantInClassGroup(ctx, sid, req.class_group)) continue;
-    if (best === null || sid < best) best = sid;
-  }
-  cache.set(key, best);
-  return best;
-}
 
 export function matchesAnyTraitCraft(
   ctx: DataContext,
@@ -457,7 +428,10 @@ export function relaxedPlayersFromMapping(
   mapping: Map<string, number>,
 ): RelaxedPlayer[] {
   const players: RelaxedPlayer[] = [];
-  const supportInFront = bp.support_position !== null && FRONT_POSITIONS.has(bp.support_position);
+  const supportInFront =
+    bp.support_position !== null &&
+    bp.support_servant_id !== null &&
+    FRONT_POSITIONS.has(bp.support_position);
   const freePositions = new Set(bp.free_servant_positions);
   let ffFront = 0;
   for (const pos of FRONT_POSITIONS) {
@@ -1359,14 +1333,16 @@ async function searchTopTeamsCore(
       if (cid === slot.fixed_craft_id && cInfo) fixedCost += cInfo.cost;
     }
   }
+  // 队伍形状：借了助战 = 5 玩家 + 助战；不借 = 6 个自家位
+  const teamShape = bp.player_slots.length + (bp.support_position !== null ? " 名玩家 + 助战" : " 名玩家（不借助战）");
   if (chooseCount > playerCandidates.length) {
     if (unavailable.size > 0) {
       throw new Error(
         `当前服务器（简中服）已排除 ${unavailable.size} 位尚未实装的从者后，` +
-          "Box 剩余人数不足，无法组成 5 名玩家 + 助战的队伍",
+          `Box 剩余人数不足，无法组成 ${teamShape}的队伍`,
       );
     }
-    throw new Error("Box 人数不足，无法组成 5 名玩家 + 助战的队伍");
+    throw new Error(`Box 人数不足，无法组成 ${teamShape}的队伍`);
   }
   {
     const costs = playerCandidates
@@ -1611,17 +1587,22 @@ async function searchTopTeamsCore(
   };
 
   const supportServantId = bp.support_servant_id;
-  const supportCraftOpts = supportCraftOptions(ctx, req);
-  const supportAutoCraftOpts = autoSupportCraftOptions(ctx, req);
-  const supportCrown = bp.crown_positions.has(bp.support_position);
+  // 不借助战时（support_position === null）整条助战支路都空着：不挑助战从者、不套助战礼装、
+  // 不给「助战在前排 +4%」。下面所有 support* 都只看这一位 flag。
+  const hasSupport = supportServantId !== null && bp.support_position !== null;
+  const supportCraftOpts = hasSupport ? supportCraftOptions(ctx, req) : [];
+  const supportAutoCraftOpts = hasSupport ? autoSupportCraftOptions(ctx, req) : [];
+  const supportCrown = hasSupport && bp.crown_positions.has(bp.support_position as string);
   const supportTopOptions =
-    bp.support_craft_id !== null ? [bp.support_craft_id] : [...supportCraftOpts];
+    !hasSupport ? [] : bp.support_craft_id !== null ? [bp.support_craft_id] : [...supportCraftOpts];
   const supportSecondOptions =
-    bp.support_second_craft_id !== null
-      ? [bp.support_second_craft_id]
-      : supportCrown
-        ? [...supportAutoCraftOpts]
-        : [];
+    !hasSupport
+      ? []
+      : bp.support_second_craft_id !== null
+        ? [bp.support_second_craft_id]
+        : supportCrown
+          ? [...supportAutoCraftOpts]
+          : [];
 
   const bestBySet = new Map<string, Entry>();
   // 崩了以后外层要能拿它捞部分结果（超长搜索撞内存/引擎上限时，别把整趟结果丢掉）
@@ -1929,13 +1910,8 @@ async function searchTopTeamsCore(
     const servantSetIds = [...usedPlayers].sort((a, b) => a - b);
     const servantSetKey = servantSetIds.join(",");
 
-    let supportId = supportServantId;
-    if (supportId === null) {
-      supportId = chooseSupport(ctx, req, usedPlayers, box);
-      if (supportId === null) {
-        return undefined;
-      }
-    }
+    // 不再自动补助战：没指定就是没有（supportId === null ⇒ 队伍只有自家从者）
+    const supportId = supportServantId;
 
     const mapping = greedyMapping(ctx, box, extras, bp.free_servant_positions);
     // 这一队自由位里挑中的名单成员 ⇒ 那几位多一个 0 Cost 礼装槽（默认关 ⇒ extraCrowns 恒空、bpT === bp）
@@ -1956,12 +1932,15 @@ async function searchTopTeamsCore(
     }
 
     const usedList = [...usedPlayers];
-    const teamSupportOptions =
-      bp.support_craft_id !== null
+    // 不借助战时给一个"空助战礼装"的占位，让下面那层循环照常跑一次（队伍里没有助战位）
+    const teamSupportOptions: (number | null)[] = !hasSupport
+      ? [null]
+      : bp.support_craft_id !== null
         ? [...supportTopOptions]
         : filterSupportOptionsForTeam(ctx, supportTopOptions, usedList);
-    const teamSupportSecondOptions =
-      bp.support_second_craft_id !== null
+    const teamSupportSecondOptions: (number | null)[] = !hasSupport
+      ? []
+      : bp.support_second_craft_id !== null
         ? [...supportSecondOptions]
         : supportSecondOptions.length
           ? filterSupportOptionsForTeam(ctx, supportSecondOptions, usedList)
@@ -2873,7 +2852,7 @@ async function searchTopTeamsCore(
     const metrics = calculateTeamMetrics(ctx, team);
     const mults = metrics.multipliers ?? [];
     if (mults.length !== team.players.length) return team;
-    const supportInFront = team.support_position !== null && FRONT_POSITIONS.has(team.support_position);
+    const supportInFront = team.support_position !== null && team.support_servant_id !== null && FRONT_POSITIONS.has(team.support_position);
     const freeSet = new Set(freePositions);
     const key = new Map<string, number>();
     for (let i = 0; i < team.players.length; i++) {
@@ -3113,7 +3092,7 @@ async function searchTopTeamsCore(
       const metrics = calculateTeamMetrics(ctx, team);
       const mults = metrics.multipliers ?? [];
       if (mults.length !== team.players.length) return team;
-      const supportInFront = team.support_position !== null && FRONT_POSITIONS.has(team.support_position);
+      const supportInFront = team.support_position !== null && team.support_servant_id !== null && FRONT_POSITIONS.has(team.support_position);
       const ranked = team.players
         .map((p, i) => ({ p, i }))
         .filter((x) => freeSet.has(x.p.position))
@@ -3186,7 +3165,8 @@ async function searchTopTeamsCore(
           secondCraftId: alt.secondCraftIds?.[k] ?? null,
         }));
         const supMember = item.team?.find((m: any) => m.isSupport);
-        if (!supMember || members.some((m: any) => m.servantId === null)) continue;
+        // 不借助战时（6 个自家位）没有 supMember，替补照常重建
+        if (members.some((m: any) => m.servantId === null)) continue;
         const team = teamFromMembers([
           ...members.map((m: any) => {
             const head = item.team?.find((h: any) => h.position === m.position && !h.isSupport);
@@ -3197,7 +3177,7 @@ async function searchTopTeamsCore(
               isSupport: false,
             };
           }),
-          { ...supMember, position: supMember.position },
+          ...(supMember ? [{ ...supMember, position: supMember.position }] : []),
         ]);
         if (!team) continue;
         const sortedAlt = sortFreePositions(team);
@@ -3214,8 +3194,8 @@ async function searchTopTeamsCore(
           craftIds: ordered.map((m: any) => m.craftId ?? null),
           secondCraftIds: ordered.map((m: any) => m.secondCraftId ?? null),
           changed: ordered.map((m: any) => (Number(m.servantId) !== (headSidByPos.get(m.position) ?? -1) ? 1 : 0)),
-          supportCraftId: supMember.craftId ?? null,
-          supportSecondCraftId: supMember.secondCraftId ?? null,
+          supportCraftId: supMember ? (supMember.craftId ?? null) : null,
+          supportSecondCraftId: supMember ? (supMember.secondCraftId ?? null) : null,
         });
       }
       item.sameScoreTeams = kept.slice(0, ALT_CAP);

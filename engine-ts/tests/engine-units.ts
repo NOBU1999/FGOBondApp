@@ -45,7 +45,7 @@ import {
   repeatableCraftIds,
   usesPointsScoring,
 } from "../src/relaxed.ts";
-import { MASH_SERVANT_ID } from "../src/models.ts";
+import { MASH_SERVANT_ID, POSITIONS } from "../src/models.ts";
 import { PlacedMember, TeamConfig } from "../src/team.ts";
 import { evaluateTeam } from "../src/evaluate.ts";
 import { downloadJsonGzip, downloadRangeRaw, downloadToCache, gunzipIfNeeded, normalizeEtag } from "../src/dataFetch.ts";
@@ -572,9 +572,8 @@ check(
       const v = (relaxedScoreUpperBoundRef as any)(...args);
       const players = args[2] as any[];
       const key = players.map((p) => p.servant_id).sort((a, b) => a - b).join(",");
-      if (new Set(players.map((p) => p.servant_id)).size === 5 && v !== undefined) {
-        ubByPlayers.set(key, Math.max(ubByPlayers.get(key) ?? -1e18, Number(v)));
-      }
+      // 不按人数过滤：5 人（借助战）与 6 人（全自出）两种形状都要比，键里已含全部 id
+      if (v !== undefined) ubByPlayers.set(key, Math.max(ubByPlayers.get(key) ?? -1e18, Number(v)));
       return v;
     },
   };
@@ -586,7 +585,7 @@ check(
   const note = (ids: number[], score: any): void => {
     if (score === null || score === undefined) return;
     const key = playersKey(ids);
-    if (ids.length === 5) actualByPlayers.set(key, Math.max(actualByPlayers.get(key) ?? -1e18, Number(score)));
+    if (ids.length > 0) actualByPlayers.set(key, Math.max(actualByPlayers.get(key) ?? -1e18, Number(score)));
   };
   for (const it of rows) {
     const score = it.totalMultiplier ?? it.multiplier ?? it.score;
@@ -886,11 +885,9 @@ check(
         upperBound: (...args: any[]): number => {
           const v = (relaxedScoreUpperBoundRef as any)(...args);
           const players = args[2] as any[];
-          const counted = players.filter((p) => p.counted).map((p) => p.servant_id);
+          const counted = players.map((p) => p.servant_id);
           const key = playersKeyOf(counted);
-          if (new Set(counted).size === 5 && v !== undefined) {
-            ubByPlayers.set(key, Math.max(ubByPlayers.get(key) ?? -1e18, Number(v)));
-          }
+          if (v !== undefined) ubByPlayers.set(key, Math.max(ubByPlayers.get(key) ?? -1e18, Number(v)));
           return v;
         },
       };
@@ -902,7 +899,7 @@ check(
         const ids = (it.team ?? []).filter((m: any) => !m.isSupport).map((m: any) => Number(m.servantId));
         const key = playersKeyOf(ids);
         const ub = ubByPlayers.get(key);
-        if (new Set(ids).size !== 5 || ub === undefined) continue;
+        if (ub === undefined) continue;
         pairs += 1;
         worstSlack = Math.max(worstSlack, ub - Number(score));
         if (Number(score) > ub + 1e-9) bad.push([ids.sort((a, b) => a - b), Number(score), ub]);
@@ -1519,6 +1516,99 @@ check(
   require_(
     Array.isArray(res.top20) && res.top20.every((it: any) => it && Array.isArray(it.team) && it.team.length > 0),
     "带回来的每一行都要有 team",
+  );
+});
+
+// ---------------- 2026-12-13：不借助战 = 6 个自家位 ----------------
+/** 挑 n 个便宜（Cost ≤ 12）的从者，保证 6 人也能塞进 Cost 上限 */
+async function cheapServantIds(n: number): Promise<number[]> {
+  const ctx = await loadCtx();
+  const ids = [...ctx.servants.values()]
+    .filter((s) => Number(s.cost) <= 12)
+    .map((s) => s.id)
+    .sort((a, b) => a - b);
+  if (ids.length < n) throw new Skip(`便宜从者不足 ${n} 个（${ids.length}）`);
+  return ids.slice(0, n);
+}
+
+check(
+  "no_support_six_players",
+  "不借助战：6 个自家位全排满、队伍里没有助战、也没有「助战在前排 +4%」",
+  { needsCtx: true },
+)(async () => {
+  const ctx = await loadCtx();
+  const ids = await cheapServantIds(6);
+  const req = parseRequest({
+    box: ids.map((id) => ({ id, stage: "fourth", maxBond: false })),
+    fixedServants: POSITIONS.map((position, i) => ({ position, servantId: ids[i] })),
+    // 界面「取消助战」后发的就是空的 support；这里故意留一个 position（老预设的形状），
+    // 它也不该再占掉一格
+    support: { position: "front_right" },
+    costLimit: 116,
+    topN: 20,
+    timeoutMs: 20000,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+  });
+  const res = await searchTopTeams(ctx, req, null, null);
+  require_(res && res.status === "success", `应当成功（实际 ${res && res.status}）`);
+  const team: any[] = (res.top20 && res.top20[0] && res.top20[0].team) || [];
+  const players = team.filter((m) => !m.isSupport);
+  require_(players.length === 6, `应当有 6 位自家从者（实际 ${players.length}：${players.map((m) => m.servantId)}）`);
+  require_(team.length === 6, `队伍里不该有助战成员（team 长度 ${team.length}）`);
+  require_(team.every((m) => !m.isSupport), "不该出现 isSupport 成员");
+  require_(new Set(team.map((m) => m.position)).size === 6, "6 个位子应当各占一人");
+  const back = players.find((m) => String(m.position).startsWith("back"));
+  require_(back, "应当有后排成员");
+  require_(
+    Number(back.bonusDetail?.frontlineBonus ?? -1) === 0,
+    `后排不该有助战 +4%（实际 ${back.bonusDetail?.frontlineBonus}）`,
+  );
+  require_(
+    Number(back.bonusDetail?.supportCraftBonus ?? -1) === 0,
+    `无助战时不该有助战礼装加成（实际 ${back.bonusDetail?.supportCraftBonus}）`,
+  );
+});
+
+check(
+  "support_five_plus_one",
+  "借了助战：仍是 5 个自家位 + 1 个助战；助战在前排时全队 +4% 照旧",
+  { needsCtx: true },
+)(async () => {
+  const ctx = await loadCtx();
+  const ids = await cheapServantIds(6);
+  const own = ids.slice(0, 5);
+  const supportSid = ids[5];
+  // 5 个自家位避开 front_right ⇒ 助战落在 front_right（前排），后排成员才该有 +4%
+  const ownPositions = POSITIONS.filter((p) => p !== "front_right");
+  const req = parseRequest({
+    box: ids.map((id) => ({ id, stage: "fourth", maxBond: false })),
+    fixedServants: ownPositions.map((position, i) => ({ position, servantId: own[i] })),
+    support: { position: "front_right", servantId: supportSid },
+    costLimit: 116,
+    topN: 20,
+    timeoutMs: 20000,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+  });
+  const res = await searchTopTeams(ctx, req, null, null);
+  require_(res && res.status === "success", `应当成功（实际 ${res && res.status}）`);
+  const team: any[] = (res.top20 && res.top20[0] && res.top20[0].team) || [];
+  const players = team.filter((m) => !m.isSupport);
+  const sup = team.filter((m) => m.isSupport);
+  require_(players.length === 5, `应当只有 5 位自家从者（实际 ${players.length}）`);
+  require_(sup.length === 1, `应当正好 1 位助战（实际 ${sup.length}）`);
+  require_(String(sup[0].position) === "front_right", `助战应落在 front_right（实际 ${sup[0].position}）`);
+  require_(Number(sup[0].servantId) === supportSid, "助战应当就是请求里指定的那位");
+  const back = players.find((m) => String(m.position).startsWith("back"));
+  require_(back, "应当有后排成员");
+  require_(
+    Math.abs(Number(back.bonusDetail?.frontlineBonus ?? -1) - 0.04) < 1e-12,
+    `助战在前排时后排应有 +4%（实际 ${back.bonusDetail?.frontlineBonus}）`,
   );
 });
 

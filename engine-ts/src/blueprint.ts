@@ -140,19 +140,26 @@ export function prepareBlueprint(req: CalculationRequest, ctx: DataContext): Blu
     );
   }
 
+  // 助战位只在「真的指定了助战从者」时才占一格；没指定 ⇒ 6 格全是自家位
+  // （2026-12-13 用户需求：支持「全部自出 6 人」。以前这里会给空助战位自动挑一个从者，
+  //  还按「借来的人在前排、带午茶」给全队加分 —— 等于凭空多出一个人且凭空加分。）
   const playerSlotsAll = [...rawSlots.values()];
-  const supportPosition = chooseSupportPosition(req, playerSlotsAll);
-  const supportSlot = rawSlots.get(supportPosition)!;
-  if (supportSlot.fixed_servant_id !== null) {
-    throw new Error(`助战位与固定从者冲突: ${supportPosition}`);
-  }
-  if (supportSlot.fixed_craft_id !== null || supportSlot.fixed_second_craft_id !== null) {
-    throw new Error(`助战位与固定礼装冲突: ${supportPosition}`);
+  let supportPosition: string | null = null;
+  if (manualSupport.servant_id !== null) {
+    supportPosition = chooseSupportPosition(req, playerSlotsAll);
+    const supportSlot = rawSlots.get(supportPosition)!;
+    if (supportSlot.fixed_servant_id !== null) {
+      throw new Error(`助战位与固定从者冲突: ${supportPosition}`);
+    }
+    if (supportSlot.fixed_craft_id !== null || supportSlot.fixed_second_craft_id !== null) {
+      throw new Error(`助战位与固定礼装冲突: ${supportPosition}`);
+    }
   }
 
-  const playerSlots = POSITIONS.filter((pos) => pos !== supportPosition).map(
-    (pos) => rawSlots.get(pos)!,
-  );
+  const playerSlots = (supportPosition === null
+    ? POSITIONS
+    : POSITIONS.filter((pos) => pos !== supportPosition)
+  ).map((pos) => rawSlots.get(pos)!);
 
   const fixedStageByPosition = new Map<string, string>();
   for (const fs of req.fixed_servants) {
@@ -221,8 +228,9 @@ export function prepareBlueprint(req: CalculationRequest, ctx: DataContext): Blu
   return new Blueprint({
     support_position: supportPosition,
     support_servant_id: manualSupport.servant_id,
-    support_craft_id: manualSupport.craft_id,
-    support_second_craft_id: manualSupport.second_craft_id,
+    // 没有助战从者 ⇒ 挂在助战位上的礼装也没有意义（不参与计算）
+    support_craft_id: supportPosition === null ? null : manualSupport.craft_id,
+    support_second_craft_id: supportPosition === null ? null : manualSupport.second_craft_id,
     player_slots: playerSlots,
     fixed_player_members: fixedPlayerMembers,
     free_servant_positions: freeServantPositions,

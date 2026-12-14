@@ -49,7 +49,8 @@ export class CraftSlot {
 }
 
 export class Blueprint {
-  support_position: string;
+  /** 助战位；`null` = 不借助战（6 格全是自家位，见 blueprint.ts） */
+  support_position: string | null;
   support_servant_id: number | null;
   support_craft_id: number | null;
   support_second_craft_id: number | null;
@@ -66,7 +67,7 @@ export class Blueprint {
   crown_servant_ids: Set<number>;
 
   constructor(init: Partial<Blueprint> = {}) {
-    this.support_position = init.support_position ?? "back_right";
+    this.support_position = init.support_position ?? null;
     this.support_servant_id = init.support_servant_id ?? null;
     this.support_craft_id = init.support_craft_id ?? null;
     this.support_second_craft_id = init.support_second_craft_id ?? null;
@@ -369,7 +370,7 @@ export function mergeCraftAssignment(
   }
 }
 
-/** 固定阵容 + 礼装组合 → 一支队（返回 null 表示拼不出 5 人） */
+/** 固定阵容 + 礼装组合 → 一支队（返回 null 表示拼不出「蓝图上的玩家数」，5 人或 6 人） */
 export function makeTeamConfig(
   ctx: DataContext,
   req: CalculationRequest,
@@ -377,7 +378,7 @@ export function makeTeamConfig(
   chosenExtras: number[],
   mapping: Map<string, number>,
   craftChoice: number[],
-  supportServantId: number,
+  supportServantId: number | null,
   supportCraftId: number | null,
   supportSecondCraftId: number | null = null,
 ): TeamConfig | null {
@@ -427,7 +428,8 @@ export function makeTeamConfig(
       }),
     );
   }
-  if (playersByPos.size !== 5) return null;
+  // 玩家数 = 蓝图上减去助战位后的格子数（借用助战时 5，全部自出时 6）
+  if (playersByPos.size !== bp.player_slots.length) return null;
 
   for (const cs of bp.player_craft_slots) {
     if (cs.fixed_craft_id === null) continue;

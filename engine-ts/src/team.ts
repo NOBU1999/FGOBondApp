@@ -414,8 +414,11 @@ export function calculateTeamMetrics(ctx: DataContext, team: TeamConfig): TeamMe
     team.support_second_craft_id !== null
       ? ctx.crafts.get(team.support_second_craft_id) ?? null
       : null;
+  // 「助战在前排 +4%」只在本队真借了助战从者时生效（2026-12-13：不借助战 = 6 个自家位）
   const supportInFront = Boolean(
-    team.support_position !== null && FRONT_POSITIONS.has(team.support_position),
+    team.support_position !== null &&
+      team.support_servant_id !== null &&
+      FRONT_POSITIONS.has(team.support_position),
   );
   const maxBondBonus = maxBondCount * 0.25;
   const activityBonus = team.activity_bonus || 0;

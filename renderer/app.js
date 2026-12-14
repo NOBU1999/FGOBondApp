@@ -2418,11 +2418,14 @@ const App = {
           if (slot.craftId) fixedCraftTexts.push(`${this.craftById(slot.craftId)?.name || slot.craftId}@${this.positionLabel(pos)}`);
         }
         const supportSlot = this.slots.find((s) => s.isSupport);
+        const supportText = supportSlot && supportSlot.servantId
+          ? `${this.servantMap[supportSlot.servantId]?.name || supportSlot.servantId}` + (supportSlot.craftId ? `｜礼装：${this.craftById(supportSlot.craftId)?.name || supportSlot.craftId}` : "")
+          : "无（按 6 个自家从者算）";
         lines.push("");
         lines.push("【用于计算的队伍配置】");
         lines.push(`固定从者：${fixedServantTexts.join("、") || "无"}`);
         lines.push(`固定礼装：${fixedCraftTexts.join("、") || "无"}`);
-        lines.push(`助战：${supportSlot && supportSlot.servantId ? (this.servantMap[supportSlot.servantId]?.name || supportSlot.servantId) : "自动"}${supportSlot && supportSlot.craftId ? `｜礼装：${this.craftById(supportSlot.craftId)?.name || supportSlot.craftId}` : ""}`);
+        lines.push(`助战：${supportText}`);
         lines.push(`冠位位：${crownTexts.join("、") || "无"}`);
         const modeRoster = this.crownRosterForMode(this.mode);
         lines.push(`冠位名单：${modeRoster.length ? modeRoster.map((id) => this.servantMap[id]?.name || id).join("、") : "无"}（${this.crownModeOn ? "参与保送" : "本模式不参与"}）`);
@@ -4962,23 +4965,22 @@ const App = {
           else fresh[idx].craftId = f.craftId;
         }
       });
-      // 旧预设没有 supportPosition 时采用兼容策略：尽量放回默认助战位，
-      // 若默认位已被固定占用则放到第一个空闲位。
+      // 助战位：预设里**真有助战从者**时才算一格。没有 = 6 个自家位（2026-12-13，支持全自出）
       let idx = -1;
-      if (supportPosition && POSITION_KEYS.includes(supportPosition)) {
-        idx = POSITION_KEYS.indexOf(supportPosition);
-      } else if (support.servantId) {
-        const used = fresh.findIndex((s) => s.servantId === support.servantId);
-        idx = used >= 0 ? used : fresh.findIndex((s) => s.servantId === null && !s.isSupport);
-      } else {
-        idx = fresh.findIndex((s) => s.servantId === null && !s.isSupport);
+      if (support.servantId) {
+        if (supportPosition && POSITION_KEYS.includes(supportPosition)) {
+          idx = POSITION_KEYS.indexOf(supportPosition);
+        } else {
+          const used = fresh.findIndex((s) => s.servantId === support.servantId);
+          idx = used >= 0 ? used : fresh.findIndex((s) => s.servantId === null);
+        }
       }
-      if (idx < 0) idx = fresh.findIndex((s) => !s.isSupport);
-      if (idx < 0) idx = 0;
-      if (support.servantId) fresh[idx].servantId = support.servantId;
-      if (support.craftId !== null && support.craftId !== undefined) fresh[idx].craftId = support.craftId;
-      if (support.secondCraftId !== null && support.secondCraftId !== undefined) fresh[idx].secondCraftId = support.secondCraftId;
-      fresh[idx].isSupport = true;
+      if (idx >= 0) {
+        fresh[idx].servantId = support.servantId;
+        if (support.craftId !== null && support.craftId !== undefined) fresh[idx].craftId = support.craftId;
+        if (support.secondCraftId !== null && support.secondCraftId !== undefined) fresh[idx].secondCraftId = support.secondCraftId;
+        fresh[idx].isSupport = true;
+      }
       this.slots = fresh;
       this.costLimit = preset.costLimit || 116;
       this.strategy = preset.strategy || "total_max";
