@@ -1931,23 +1931,41 @@ const App = {
     craftOverrideKey(result, position, slot) {
       return `${this.craftLineupIndex(result)}:${position}#${slot}`;
     },
-    /** 当前显示的这套阵容的「位置 → 礼装」清单（本行原阵容 / 同分阵容都适用） */
+    /**
+     * 当前显示的这套阵容的「位置 → 礼装」清单（本行原阵容 / 同分阵容都适用）。
+     *
+     * ⚠️ 口径 = **屏幕上实际显示的那一套**：同分阵容里界面会按「本行留下的人坐回自己的位子」
+     * 重新落位（`altSlots`），人和礼装都可能换格子。以前这里直接读 `alt.craftIds[i]`（引擎原始
+     * 位置），于是「原礼装」和「可换提示」会对着引擎的位置、而格子显示的是落位后的位置 ——
+     * 2026-12-11 用户报的「无礼装的格子却显示可换 1」就是它：礼装被挪到隔壁格、提示留在空格上。
+     * 所以这里必须跟 `displayedResultTeam` 用同一套落位。
+     */
     displayedCraftRows(result) {
       const idx = this.craftLineupIndex(result);
       const rows = [];
+      const team = (result && result.team) || [];
       if (idx >= 0) {
         const alt = this.sameScoreListFiltered(result)[idx];
         if (alt) {
-          const positions = Array.isArray(alt.positions) ? alt.positions : [];
-          for (let i = 0; i < positions.length; i += 1) {
-            rows.push({
-              position: String(positions[i]),
-              craftId: alt.craftIds ? alt.craftIds[i] ?? null : null,
-              secondCraftId: alt.secondCraftIds ? alt.secondCraftIds[i] ?? null : null,
-              isSupport: false,
+          const slots = this.altSlots(result, alt);
+          // 与 displayedResultTeam 一致：命中落位的用落位值，没落位（或人不够）的保留本行原值
+          if (slots.length) {
+            const byPos = {};
+            slots.forEach((s) => {
+              byPos[String(s.position)] = s;
             });
+            for (const m of team) {
+              if (m.isSupport) continue;
+              const s = byPos[String(m.position)];
+              rows.push({
+                position: String(m.position),
+                craftId: s && s.craftId !== undefined ? s.craftId : m.craftId ?? null,
+                secondCraftId: s && s.secondCraftId !== undefined ? s.secondCraftId : m.secondCraftId ?? null,
+                isSupport: false,
+              });
+            }
           }
-          const sup = ((result && result.team) || []).find((m) => m.isSupport);
+          const sup = team.find((m) => m.isSupport);
           if (sup) {
             rows.push({
               position: String(sup.position),
@@ -1956,10 +1974,10 @@ const App = {
               isSupport: true,
             });
           }
-          return rows;
+          if (rows.length) return rows;
         }
       }
-      for (const m of (result && result.team) || []) {
+      for (const m of team) {
         rows.push({
           position: String(m.position),
           craftId: m.craftId ?? null,
@@ -2005,14 +2023,71 @@ const App = {
       if (this.craftAltFor(result, position, slot).length > 0) return true;
       return this.craftOverrideFor(result, position, slot) !== null;
     },
+    /**
+     * 引擎条目里那一格的礼装**按引擎原始口径**取（没经过界面落位重排）。
+     * 为什么要这个：同分阵容里界面会把「本行留下的人坐回自己的位子」（`altSlots`），
+     * 人和礼装会因此换格子；而引擎的 `craftAlternatives` 是按**它自己的位置**给的。
+     * 直接按位置查 ⇒ 提示挂到空格上、真正带着礼装的那格反而没有（2026-12-11 用户报的
+     * 「无礼装的格子为什么可换」）。所以先拿回这条替补里引擎原本给这一格的礼装，
+     * 再去屏幕上找它现在落在哪一格，提示跟着礼装走。
+     */
+    craftAltRawCraft(result, position, slot) {
+      const idx = this.craftLineupIndex(result);
+      if (idx < 0) return this.craftOriginalId(result, position, slot);
+      const alt = this.sameScoreListFiltered(result)[idx];
+      if (!alt) return null;
+      // 助战位不在 alt.positions 里（引擎单独给 supportCraftId / supportSecondCraftId）
+      const team = (result && result.team) || [];
+      const sup = team.find((m) => m.isSupport);
+      if (sup && String(sup.position) === String(position)) {
+        const v = Number(slot) === 1
+          ? (alt.supportSecondCraftId !== undefined ? alt.supportSecondCraftId : sup.secondCraftId)
+          : (alt.supportCraftId !== undefined ? alt.supportCraftId : sup.craftId);
+        return v === undefined ? null : v;
+      }
+      const positions = Array.isArray(alt.positions) ? alt.positions : null;
+      const ids = Number(slot) === 1 ? alt.secondCraftIds : alt.craftIds;
+      // 老结果没有 positions（平行数组就是按本行位置给的）⇒ 退回"显示口径"，等于原来的按位置查
+      if (!positions || !Array.isArray(ids)) return this.craftOriginalId(result, position, slot);
+      const k = positions.findIndex((p) => String(p) === String(position));
+      if (k < 0) return null;
+      return ids[k] === undefined ? null : ids[k];
+    },
     craftAltFor(result, position, slot) {
       // 先看这一行有没有可换项（模板每格都会问，绝大多数行是空的）——省掉下面那次列表过滤
       const list = this.craftAltListFor(result);
       if (!list.length) return [];
-      const hit = list.find((a) => String(a.position) === String(position) && Number(a.slot) === Number(slot));
-      if (!hit || !Array.isArray(hit.craftIds)) return [];
+      // 屏幕上这一格现在挂的是哪张（替换表里已换过的按替换的算）
       const current = this.overriddenCraftId(result, position, slot);
-      return hit.craftIds.filter((cid) => Number(cid) !== Number(current));
+      const rows = this.displayedCraftRows(result);
+      /** 这件礼装（重排后）落在屏幕上的哪一格；同分（助战可重复）时优先引擎原位置 */
+      const locate = (craftId, preferPosition) => {
+        let fallback = null;
+        for (const row of rows) {
+          for (const pair of [[0, row.craftId], [1, row.secondCraftId]]) {
+            const s = pair[0];
+            const val = pair[1];
+            if (val === null || val === undefined || Number(val) !== Number(craftId)) continue;
+            const hit = { position: String(row.position), slot: s };
+            if (hit.position === String(preferPosition)) return hit;
+            if (!fallback) fallback = hit;
+          }
+        }
+        return fallback;
+      };
+      const ids = [];
+      for (const a of list) {
+        if (!Array.isArray(a.craftIds) || !a.craftIds.length) continue;
+        const raw = this.craftAltRawCraft(result, a.position, a.slot);
+        if (raw === null || raw === undefined) continue;
+        const where = locate(raw, a.position);
+        // 礼装已经被重排挪到别的格子 ⇒ 这格不再列它的同分替补（否则就是挂在空格上的错位提示）
+        if (!where || where.position !== String(position) || Number(where.slot) !== Number(slot)) continue;
+        for (const cid of a.craftIds) {
+          if (Number(cid) !== Number(current)) ids.push(cid);
+        }
+      }
+      return ids;
     },
     craftOverrideFor(result, position, slot) {
       const rank = Number(result && result.rank);
