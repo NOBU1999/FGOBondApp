@@ -684,6 +684,7 @@ export function parseServant(servant: any): Record<string, any> | null {
     atk_max: servant?.atkMax ?? null,
     hp_max: servant?.hpMax ?? null,
     type: servant?.type ?? "",
+    bond_growth: Array.isArray(servant?.bondGrowth) ? JSON.stringify(servant.bondGrowth) : null,
   };
 }
 

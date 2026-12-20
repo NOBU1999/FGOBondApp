@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS servants (
     rarity INTEGER,
     atk_max INTEGER,
     hp_max INTEGER,
-    type TEXT
+    type TEXT,
+    bond_growth TEXT
 );
 
 CREATE TABLE IF NOT EXISTS servant_stage_traits (
@@ -241,8 +242,8 @@ export function upsertServant(db: any, servant: Record<string, any>): void {
     db,
     `INSERT INTO servants
         (id, collection_no, name, original_name, class, cost,
-         rarity, atk_max, hp_max, type)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         rarity, atk_max, hp_max, type, bond_growth)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
         collection_no=excluded.collection_no,
         name=excluded.name,
@@ -252,7 +253,8 @@ export function upsertServant(db: any, servant: Record<string, any>): void {
         rarity=excluded.rarity,
         atk_max=excluded.atk_max,
         hp_max=excluded.hp_max,
-        type=excluded.type`,
+        type=excluded.type,
+        bond_growth=excluded.bond_growth`,
   ).run([
     servant.id,
     servant.collection_no,
@@ -264,6 +266,7 @@ export function upsertServant(db: any, servant: Record<string, any>): void {
     servant.atk_max,
     servant.hp_max,
     servant.type,
+    servant.bond_growth ?? null,
   ]);
 }
 

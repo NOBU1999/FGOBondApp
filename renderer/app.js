@@ -536,6 +536,8 @@ const App = {
         // 打开后所有从者都按"还能继续涨"算（= 引擎的「自身参与收益」一律为真）；
         // 「15 级以上的全队 +25%」按等级照常给，**不受这个开关影响**。
         ignoreMaxBond: false,
+        // 显示「距离牵绊升级还剩多少牵绊点数」以及结果里的「还差多少把」（默认开）
+        showBondRemainBattles: true,
         // 编队记忆（v0.3.8）：按「账号 × 模式」记住当前编成，切模式 / 切账号 / 重启后自动恢复。
         // 存在数据库里（user_team_memory），不是 localStorage —— 换机器时能跟着个人数据一起导出。
         rememberTeamByMode: true,
@@ -3466,13 +3468,14 @@ const App = {
           auraBonus: e.auraBonus || 0,
           bondRank: e.bondRank || 0,
           bondMaxRank: e.bondMaxRank || 0,
+          bondRemain: e.bondRemain === null || e.bondRemain === undefined || e.bondRemain === "" ? null : Number(e.bondRemain),
           // 玛修的 Cost 覆盖（0/16）；null/undefined = 不覆盖
           costOverride: e.costOverride === null || e.costOverride === undefined ? null : Number(e.costOverride),
         };
       });
       this.servants.forEach((s) => {
         if (!saved[s.id]) {
-          saved[s.id] = { checked: false, stage: "fourth", maxBond: false, switch1: false, switch2: false, personalBonus: 0, auraBonus: 0, bondRank: 0, bondMaxRank: 0, costOverride: null };
+          saved[s.id] = { checked: false, stage: "fourth", maxBond: false, switch1: false, switch2: false, personalBonus: 0, auraBonus: 0, bondRank: 0, bondMaxRank: 0, bondRemain: null, costOverride: null };
         }
       });
       this.box = saved;
@@ -3636,6 +3639,10 @@ const App = {
           auraBonus: Number(this.box[s.id].auraBonus || 0),
           bondRank: Number(this.box[s.id].bondRank || 0),
           bondMaxRank: Number(this.box[s.id].bondMaxRank || 0),
+          bondRemain:
+            this.box[s.id].bondRemain === null || this.box[s.id].bondRemain === undefined || this.box[s.id].bondRemain === ""
+              ? null
+              : Number(this.box[s.id].bondRemain),
           costOverride:
             this.box[s.id].costOverride === null || this.box[s.id].costOverride === undefined
               ? null
@@ -3812,6 +3819,52 @@ const App = {
       b.switch2 = f.switch2;
       this.persistBox();
     },
+    /** 当前牵绊等级已经达到上限（都填了且相等/超过） */
+    bondRemainLocked(id) {
+      const b = this.box && this.box[id];
+      if (!b) return false;
+      const rank = Number(b.bondRank || 0);
+      const max = Number(b.bondMaxRank || 0);
+      return rank > 0 && max > 0 && rank >= max;
+    },
+    /** 输入框显示值：到上限时自动显示 0，否则空值保持空 */
+    bondRemainInputValue(id) {
+      if (this.bondRemainLocked(id)) return 0;
+      const b = this.box && this.box[id];
+      if (!b) return "";
+      const v = b.bondRemain;
+      return v === null || v === undefined || v === "" ? "" : Number(v);
+    },
+    setBondRemain(id, val) {
+      const b = this.box && this.box[id];
+      if (!b || this.bondRemainLocked(id)) return;
+      const raw = String(val === null || val === undefined ? "" : val).trim();
+      if (raw === "") {
+        b.bondRemain = null;
+      } else {
+        const n = Math.floor(Number(raw));
+        b.bondRemain = Number.isFinite(n) && n >= 0 ? n : null;
+      }
+      this.persistBox();
+    },
+    /** 结果加成栏的「距离牵绊升级还差多少把」；不满足条件返回 null */
+    bondRemainRuns(r, m) {
+      if (!this.resultSettings || this.resultSettings.showBondRemainBattles === false) return null;
+      if (!m || m.isSupport || !m.bonusDetail) return null;
+      if (!r || !(Number(r.baseBond || 0) > 0)) return null;
+      const points = Number(m.bonusDetail.bondPoints || 0);
+      if (!(points > 0)) return null;
+      const b = this.box && this.box[m.servantId];
+      if (!b) return null;
+      const rank = Number(b.bondRank || 0);
+      const max = Number(b.bondMaxRank || 0);
+      if (rank > 0 && max > 0 && rank >= max) return null;
+      const remain = b.bondRemain;
+      if (remain === null || remain === undefined || remain === "") return null;
+      const n = Number(remain);
+      if (!(n > 0)) return null;
+      return Math.ceil(n / points);
+    },
     toggleSwitch2(id) {
       this.box[id].switch2 = !this.box[id].switch2;
       this.persistBox();
@@ -3917,7 +3970,7 @@ const App = {
     resetBox() {
       if (!confirm("此操作将清空所有Box勾选、满绊标记、灵基阶段、个人加成设置，是否继续？")) return;
       this.servants.forEach((s) => {
-        this.box[s.id] = { checked: false, stage: "fourth", maxBond: false, switch1: false, switch2: false, personalBonus: 0, auraBonus: 0, bondRank: 0, bondMaxRank: 0, costOverride: null };
+        this.box[s.id] = { checked: false, stage: "fourth", maxBond: false, switch1: false, switch2: false, personalBonus: 0, auraBonus: 0, bondRank: 0, bondMaxRank: 0, bondRemain: null, costOverride: null };
       });
       this.slots = makeSlots();
       this.persistBox();
@@ -6946,6 +6999,7 @@ const App = {
                     <template v-if="!m.isSupport && m.bonusDetail">
                       <div style="font-weight:700;color:var(--ok)">x{{ m.bonusDetail.totalMultiplier.toFixed(3) }}</div>
                       <div v-if="showsBondPoints(r)" class="text-muted">≈{{ formatBondNumber(m.bonusDetail.bondPoints) }} 绊</div>
+                      <div v-if="bondRemainRuns(r, m) !== null" class="text-muted">距离牵绊升级还差 {{ bondRemainRuns(r, m) }} 把</div>
                     </template>
                   </td>
                 </tr>
@@ -7604,13 +7658,19 @@ const App = {
             <div class="field">
               <label>当前牵绊等级</label>
               <input type="number" min="0" max="99" :value="box[servantDetail.servantId].bondRank || 0" @change="setBondRank(servantDetail.servantId, $event.target.value)" />
-              <div class="text-muted" style="margin-top:2px">例如 7/10 填 7；满级可自动同步“满绊标记”。</div>
             </div>
             <div class="field">
               <label>牵绊等级上限</label>
               <input type="number" min="0" max="99" :value="box[servantDetail.servantId].bondMaxRank || 0" @change="setBondMaxRank(servantDetail.servantId, $event.target.value)" />
               <div class="text-muted" style="margin-top:2px">例如 10/10 填 10；15/15 填 15。</div>
             </div>
+          </div>
+          <div v-if="resultSettings.showBondRemainBattles" class="field">
+            <label>距离牵绊升级还剩多少牵绊点数</label>
+            <input type="number" min="0" step="1"
+              :value="bondRemainInputValue(servantDetail.servantId)"
+              :disabled="bondRemainLocked(servantDetail.servantId)"
+              @change="setBondRemain(servantDetail.servantId, $event.target.value)" />
           </div>
           <div v-if="bondFlagsAuto(servantDetail.servantId)" class="text-muted" style="margin:4px 0 2px"
                title="Lv ≥ 15 ⇒ 给全队 25%；未达上限 ⇒ 自身照常计收益。想手勾请把等级填 0">
@@ -7812,6 +7872,10 @@ const App = {
           <label class="settings-row" title="打开后所有人都按「还能继续涨」算（自身收益不再记 0），用来估算梦火喂给谁最划算；牵绊 Lv.15 以上给全队的 25% 照常计算，不受影响">
             <input type="checkbox" v-model="resultSettings.ignoreMaxBond" @change="persistResultSettings" />
             <span>把 Box 里全部从者视为「非满绊」</span>
+          </label>
+          <label class="settings-row" title="开启后在从者设置里显示「距离牵绊升级还剩多少牵绊点数」输入框，并在结果详情的个人倍率栏中显示「距离牵绊升级还差几把」。">
+            <input type="checkbox" v-model="resultSettings.showBondRemainBattles" @change="persistResultSettings" />
+            <span>显示牵绊升级剩余点数与所需场次</span>
           </label>
           <label class="settings-row" title="按「账号 × 模式」各存一份编队：切模式、切账号、重启程序后自动恢复上次的编成与队伍配置。关掉则每次都从当前界面继续，不记忆。">
             <input type="checkbox" v-model="resultSettings.rememberTeamByMode" @change="persistResultSettings" />

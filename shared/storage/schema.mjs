@@ -145,6 +145,7 @@ export const PERSONAL_DDL = `
     aura_bonus REAL DEFAULT 0,
     bond_rank INTEGER DEFAULT 0,
     bond_max_rank INTEGER DEFAULT 0,
+    bond_remain INTEGER DEFAULT NULL,
     cost_override INTEGER DEFAULT NULL,
     PRIMARY KEY (account_id, servant_id)
   );
@@ -205,6 +206,7 @@ export const PERSONAL_ALTERS = [
   "ALTER TABLE user_box ADD COLUMN aura_bonus REAL DEFAULT 0",
   "ALTER TABLE user_box ADD COLUMN bond_rank INTEGER DEFAULT 0",
   "ALTER TABLE user_box ADD COLUMN bond_max_rank INTEGER DEFAULT 0",
+  "ALTER TABLE user_box ADD COLUMN bond_remain INTEGER DEFAULT NULL",
   "ALTER TABLE user_box ADD COLUMN cost_override INTEGER DEFAULT NULL",
 ];
 

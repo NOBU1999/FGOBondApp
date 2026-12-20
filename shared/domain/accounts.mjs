@@ -17,6 +17,7 @@ export const USER_BOX_COLUMNS = [
   "aura_bonus",
   "bond_rank",
   "bond_max_rank",
+  "bond_remain",
 ];
 
 export function createAccountsDomain({ sql, meta }) {
@@ -84,6 +85,7 @@ export function createAccountsDomain({ sql, meta }) {
           aura_bonus REAL DEFAULT 0,
           bond_rank INTEGER DEFAULT 0,
           bond_max_rank INTEGER DEFAULT 0,
+          bond_remain INTEGER DEFAULT NULL,
           PRIMARY KEY (account_id, servant_id)
         );
       `);

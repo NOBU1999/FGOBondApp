@@ -33,7 +33,7 @@ export function createBoxDomain({ sql, accounts, codec }) {
   function getUserBox(accountId) {
     const id = accounts.resolveAccountId(accountId);
     return sql.all(
-      "SELECT servant_id AS servantId, stage, is_max_bond AS isMaxBond, bond_switch1 AS bondSwitch1, bond_switch2 AS bondSwitch2, personal_bonus AS personalBonus, aura_bonus AS auraBonus, bond_rank AS bondRank, bond_max_rank AS bondMaxRank, cost_override AS costOverride FROM user_box WHERE account_id = ?",
+      "SELECT servant_id AS servantId, stage, is_max_bond AS isMaxBond, bond_switch1 AS bondSwitch1, bond_switch2 AS bondSwitch2, personal_bonus AS personalBonus, aura_bonus AS auraBonus, bond_rank AS bondRank, bond_max_rank AS bondMaxRank, bond_remain AS bondRemain, cost_override AS costOverride FROM user_box WHERE account_id = ?",
       [id]
     );
   }
@@ -43,7 +43,7 @@ export function createBoxDomain({ sql, accounts, codec }) {
     return sql.tx(() => {
       sql.run("DELETE FROM user_box WHERE account_id = ?", [id]);
       const insertSql =
-        "INSERT INTO user_box (account_id, servant_id, stage, is_max_bond, bond_switch1, bond_switch2, personal_bonus, aura_bonus, bond_rank, bond_max_rank, cost_override) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        "INSERT INTO user_box (account_id, servant_id, stage, is_max_bond, bond_switch1, bond_switch2, personal_bonus, aura_bonus, bond_rank, bond_max_rank, bond_remain, cost_override) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
       for (const e of entries || []) {
         sql.run(insertSql, [
           id,
@@ -56,6 +56,9 @@ export function createBoxDomain({ sql, accounts, codec }) {
           Number(e.auraBonus || 0),
           Number(e.bondRank || 0),
           Number(e.bondMaxRank || 0),
+          e.bondRemain === null || e.bondRemain === undefined || e.bondRemain === ""
+            ? null
+            : Number(e.bondRemain),
           // 玛修的 Cost 覆盖（0 / 16）；没设置就存 NULL
           e.costOverride === null || e.costOverride === undefined || e.costOverride === ""
             ? null
@@ -115,7 +118,24 @@ export function createBoxDomain({ sql, accounts, codec }) {
       const sid = Number(rec && rec.svtId);
       if (Number.isFinite(sid)) collectionMap[sid] = rec;
     }
-    const servantIds = new Set(sql.all("SELECT id FROM servants").map((r) => r.id));
+    const servantRows = (() => {
+      try {
+        return sql.all("SELECT id, bond_growth FROM servants");
+      } catch (_) {
+        return sql.all("SELECT id FROM servants");
+      }
+    })();
+    const servantIds = new Set(servantRows.map((r) => Number(r.id)));
+    const bondGrowthById = new Map();
+    for (const row of servantRows) {
+      if (!row || row.bond_growth === null || row.bond_growth === undefined) continue;
+      try {
+        const growth = typeof row.bond_growth === "string" ? JSON.parse(row.bond_growth) : row.bond_growth;
+        if (Array.isArray(growth)) bondGrowthById.set(Number(row.id), growth);
+      } catch (_) {
+        /* 非法数据：该从者的剩余点数留空，用户可手动填写 */
+      }
+    }
     const ownedIds = new Set();
     for (const rec of [...userSvt, ...userSvtStorage]) {
       const sid = Number(rec && rec.svtId);
@@ -136,6 +156,15 @@ export function createBoxDomain({ sql, accounts, codec }) {
       const maxRank = defaultMaxRank + exceedCount;
       const isAtBondLimit = bondRank > 0 && bondRank >= maxRank;
       const hasTeam25Bonus = bondRank >= 15;
+      const growth = bondGrowthById.get(sid);
+      const friendship = Number((colRec && colRec.friendship) || 0);
+      // 抓包里的 friendship 是“当前等级内已获得的牵绊点数”，下一级所需量 = growth[当前等级]。
+      // 只存“还差多少点”；到上限（或数据不足）时留空，界面按“等级=上限”自动显示 0。
+      let bondRemain = null;
+      if (bondRank > 0 && !isAtBondLimit && growth && growth[bondRank] !== undefined) {
+        const need = Number(growth[bondRank]);
+        if (Number.isFinite(need)) bondRemain = Math.max(0, Math.floor(need - friendship));
+      }
       entries.push({
         servantId: sid,
         stage: "fourth",
@@ -145,6 +174,7 @@ export function createBoxDomain({ sql, accounts, codec }) {
         personalBonus: 0,
         bondRank: bondRank,
         bondMaxRank: maxRank,
+        bondRemain: bondRemain,
       });
     }
     saveUserBox(entries, accountId);
