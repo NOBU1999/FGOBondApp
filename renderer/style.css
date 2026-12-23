@@ -113,6 +113,12 @@ body {
 .app-update-checks { margin-top: 8px; font-size: 12px; }
 .app-update-checks summary { cursor: pointer; color: var(--muted); }
 
+/* 启动时自动检测到新版本的提醒弹窗 */
+.update-notice-panel { max-width: calc(100vw - 32px); }
+.update-notice-text { margin: 6px 0 0; line-height: 1.65; font-size: 14px; }
+.update-notice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.update-notice-actions button { margin: 0; }
+
 /* PC：左上角「设置 ▾」下拉（安卓没有系统菜单，仍用工具栏「设置」按钮开全部分区） */
 .settings-menu { position: relative; display: inline-flex; }
 /* 系统原生下拉框（<select>）的替代浮层：Electron 上原生弹窗偶发不出来（electron#44186），

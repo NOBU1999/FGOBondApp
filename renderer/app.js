@@ -581,6 +581,9 @@ const App = {
       appUpdate: null,
       appUpdateChecking: false,
       appUpdateError: "",
+      // 启动时自动检测到新版本后的提醒弹窗（与「版本与更新信息」里的手动检查结果分开，互不干扰）
+      updateNoticeInfo: null,
+      updateNoticeVisible: false,
     };
   },
   computed: {
@@ -1038,6 +1041,8 @@ const App = {
           // 老宿主没有这个方法，按默认（主进程内）处理
         }
       }
+      // 启动时静默检查软件版本：有新版才弹提醒；网络失败不打扰（仍可从「版本与更新信息」手动检查）
+      this.autoCheckAppUpdate().catch(() => {});
     } catch (e) {
       this.error = e.message || String(e);
     } finally {
@@ -6101,6 +6106,62 @@ const App = {
         this.appUpdateChecking = false;
       }
     },
+    /**
+     * 启动时自动检查软件更新：有新版就弹提醒；与「版本与更新信息」里的手动检查结果分开，互不干扰。
+     * 可不传 checker（生产用 window.fgo.checkAppUpdate）；测试可注入假的检查函数。
+     */
+    async autoCheckAppUpdate(checker) {
+      const check = typeof checker === "function" ? checker : (window.fgo && window.fgo.checkAppUpdate);
+      if (typeof check !== "function" || this.appUpdateChecking) return;
+      this.appUpdateChecking = true;
+      try {
+        const res = await check();
+        if (res && res.ok && res.hasUpdate) {
+          const latest = String(res.latest || "");
+          if (!this.updateReminderActive(latest)) {
+            this.updateNoticeInfo = res;
+            this.updateNoticeVisible = true;
+          }
+        }
+      } catch (_) {
+        // 自动检查失败不弹窗，也不写入错误；版本面板里的手动检查仍会显示失败原因
+      } finally {
+        this.appUpdateChecking = false;
+      }
+    },
+    /** 「过段时间提醒我」是否仍在生效：同一版本、且未到 3 天 */
+    updateReminderActive(latest) {
+      try {
+        const raw = localStorage.getItem("fgoBondApp.updateReminder"); // platform-ok 纯 UI 偏好；Electron 与安卓 WebView 都支持
+        if (!raw) return false;
+        const rec = JSON.parse(raw);
+        if (!rec) return false;
+        if (latest && rec.version && String(rec.version) !== String(latest)) return false;
+        return Number(rec.until) > Date.now();
+      } catch (_) {
+        return false;
+      }
+    },
+    /** 关闭本次更新提醒；下次打开程序仍会重新检查并提醒 */
+    closeUpdateNotice() {
+      this.updateNoticeVisible = false;
+    },
+    /** 「跳转更新链接」：打开 B 站动态页并关闭提醒 */
+    async openUpdateNoticeLink() {
+      const url = (this.updateNoticeInfo && this.updateNoticeInfo.bilibiliUrl) || "https://space.bilibili.com/431124482/dynamic";
+      this.updateNoticeVisible = false;
+      await this.openExternalLink(url);
+    },
+    /** 「过段时间提醒我」：同一个最新版本 3 天内不再自动弹窗 */
+    snoozeUpdateReminder() {
+      const latest = this.updateNoticeInfo && this.updateNoticeInfo.latest ? String(this.updateNoticeInfo.latest) : "";
+      try {
+        localStorage.setItem("fgoBondApp.updateReminder", JSON.stringify({ version: latest, until: Date.now() + 3 * 24 * 60 * 60 * 1000 })); // platform-ok 纯 UI 偏好
+      } catch (_) {
+        // 存储不可用时只关闭本次提醒
+      }
+      this.updateNoticeVisible = false;
+    },
     /** 用系统浏览器打开链接（白名单在宿主侧校验） */
     async openExternalLink(url) {
       try {
@@ -7678,6 +7739,26 @@ const App = {
           >重命名</button>
           <button class="secondary" :disabled="renamingPresetId === p.id" @click="loadPreset(p)">加载</button>
           <button class="preset-del" @click="deletePreset(p)" title="删除">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 启动时自动检测到新版本的提醒弹窗 -->
+    <div v-if="updateNoticeVisible" class="modal-mask" @click.self="closeUpdateNotice">
+      <div class="modal-panel small update-notice-panel">
+        <div class="overlay-head">
+          <h2>发现新版本</h2>
+        </div>
+        <p class="update-notice-text">
+          有新版本 <strong>v{{ updateNoticeInfo && updateNoticeInfo.latest }}</strong> 可用（当前 v{{ updateNoticeInfo && updateNoticeInfo.current }}）。
+        </p>
+        <p class="update-notice-text text-muted">
+          最新版本与下载入口发布在 B 站动态。选择「过段时间提醒我」后，3 天内不会再次自动弹出此提醒。
+        </p>
+        <div class="update-notice-actions">
+          <button class="primary" @click="openUpdateNoticeLink">跳转更新链接</button>
+          <button class="secondary" @click="snoozeUpdateReminder">过段时间提醒我</button>
+          <button class="secondary" @click="closeUpdateNotice">关闭</button>
         </div>
       </div>
     </div>
