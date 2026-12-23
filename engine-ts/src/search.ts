@@ -956,6 +956,7 @@ export function sameScoreTeamAlternatives(
   team: TeamConfig,
   cache: Map<string, [number, number]> | null = null,
   limit = 100,
+  crownAt: ((position: string, servantId: number) => boolean) | null = null,
 ): [Assign[], number] {
   const players = team.players;
   if (players.length === 0) return [[], 0];
@@ -1008,8 +1009,11 @@ export function sameScoreTeamAlternatives(
     const baseMeta = meta(sid);
     const baseEffect = effect(sid);
     const same = [sid];
+    const baseCrown = crownAt ? crownAt(p.position, sid) : null;
     for (const other of pool) {
       if (other === sid || fixedIds.has(other)) continue;
+      // 自动冠位只认名单成员：换人时若冠位身份变了，原礼装/第二礼装就不再合法（且分数不能直接沿用）。
+      if (crownAt && crownAt(p.position, other) !== baseCrown) continue;
       if (eqMeta(meta(other), baseMeta) && effect(other)[0] === baseEffect[0] && effect(other)[1] === baseEffect[1]) {
         same.push(other);
       }
@@ -1543,6 +1547,9 @@ async function searchTopTeamsCore(
   // 蓝图也按"多出来的冠位位在哪"派生（位置组合 ≤ 2^自由位数，典型个位数）。
   // 名单为空（默认）⇒ 只会有 z=0 一张表、蓝图永不派生 ⇒ 与旧行为逐字节相同。
   const autoCrown = bp.crown_servant_ids.size > 0;
+  /** 这一位放在这个位置算不算冠位（静态冠位位 + 名单成员自动冠位）；同分补替也按这条口径校验 */
+  const crownAt = (position: string, servantId: number): boolean =>
+    bp.crown_positions.has(position) || (autoCrown && bp.crown_servant_ids.has(Number(servantId)));
   const combosByZ = new Map<number, [number, number[]][]>();
   combosByZ.set(0, craftCombosWithCost);
   const bpCrownCache = new Map<string, Blueprint>();
@@ -2977,6 +2984,8 @@ async function searchTopTeamsCore(
       bp.fixed_servant_ids,
       entry.team,
       altsCache,
+      100,
+      crownAt,
     );
     const slotOrder: string[] = item.team.filter((m: any) => !m.isSupport).map((m: any) => m.position);
     const headSidByPos = new Map<string, number>();
@@ -3171,7 +3180,7 @@ async function searchTopTeamsCore(
             return {
               ...m,
               stage: head?.stage,
-              isCrown: bp.crown_positions.has(m.position),
+              isCrown: crownAt(String(m.position), Number(m.servantId)),
               isSupport: false,
             };
           }),
@@ -3182,6 +3191,13 @@ async function searchTopTeamsCore(
         const evaluated = evaluateTeam(ctx, sortedAlt);
         if (Math.abs(Number(evaluated.totalMultiplier) - targetScore) > 1e-9) continue;
         const ordered = (evaluated.team ?? []).filter((m: any) => !m.isSupport);
+        // 同分补替也必须满足冠位规则：不能把第二礼装留给非冠位从者（排序后冠位随人走，按最终站位复核）。
+        const crownValid = ordered.every((m: any) => {
+          const expected = crownAt(String(m.position), Number(m.servantId));
+          if (Boolean(m.isCrown) !== expected) return false;
+          return m.secondCraftId === null || m.secondCraftId === undefined || expected;
+        });
+        if (!crownValid) continue;
         // 与主队同一批人（或与已保留的替补同一批人）⇒ 不算替补
         const altKey = rosterKey(ordered);
         if (keptKeys.has(altKey)) continue;

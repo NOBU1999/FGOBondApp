@@ -1040,11 +1040,30 @@ check(
     }
   }
   if (autoSeen === 0) throw new Skip("这组形状里自由位没挑到名单成员（等于没测到自动冠位）");
+  // 同分替补也必须守住冠位规则：换进来的人若不在名单里，就不能接着占原位置的冠位/第二礼装。
+  let altSeen = 0;
+  for (const row of on) {
+    for (const alt of row.sameScoreTeams ?? []) {
+      altSeen += 1;
+      const sids: any[] = alt.servantIds ?? [];
+      const seconds: any[] = alt.secondCraftIds ?? [];
+      const positions: string[] = alt.positions ?? [];
+      for (let k = 0; k < sids.length; k += 1) {
+        if (seconds[k] === null || seconds[k] === undefined) continue;
+        const crown = positions[k] === "front_left" || rosterSet.has(Number(sids[k]));
+        require_(
+          crown,
+          `同分替补把第二礼装放在非冠位从者 ${sids[k]} 的位置 ${positions[k]} 上（替补 ${JSON.stringify(alt)}）`,
+        );
+      }
+    }
+  }
+  if (altSeen === 0) throw new Skip("这组形状里没有同分替补（等于没测到冠位约束）");
   const topOff = Number(off[0].totalMultiplier || 0);
   const topOn = Number(on[0].totalMultiplier || 0);
   require_(topOn >= topOff - 1e-9, `开关打开后 top1 反而变低：${topOff} → ${topOn}`);
   console.log(
-    `       · 关 top1 ${topOff.toFixed(3)} ｜ 开 top1 ${topOn.toFixed(3)} ｜ 自动冠位命中 ${autoSeen} 处`,
+    `       · 关 top1 ${topOff.toFixed(3)} ｜ 开 top1 ${topOn.toFixed(3)} ｜ 自动冠位命中 ${autoSeen} 处 ｜ 同分替补 ${altSeen} 条`,
   );
 });
 
