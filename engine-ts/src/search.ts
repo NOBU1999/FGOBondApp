@@ -957,6 +957,7 @@ export function sameScoreTeamAlternatives(
   cache: Map<string, [number, number]> | null = null,
   limit = 100,
   crownAt: ((position: string, servantId: number) => boolean) | null = null,
+  costLimit: number | null = null,
 ): [Assign[], number] {
   const players = team.players;
   if (players.length === 0) return [[], 0];
@@ -986,7 +987,6 @@ export function sameScoreTeamAlternatives(
     const info = ctx.servants.get(sid);
     if (!bs || !info) return [null];
     return [
-      info.cost,
       pyRound(Number(bs.personal_bonus || 0), 9),
       pyRound(Number(bs.aura_bonus || 0), 9),
       Boolean(bs.count_personal_bond),
@@ -1000,6 +1000,7 @@ export function sameScoreTeamAlternatives(
   };
 
   const choices: number[][] = [];
+  const originalSids = new Set(players.map((p) => p.servant_id));
   for (const p of players) {
     const sid = p.servant_id;
     if (fixedIds.has(sid)) {
@@ -1012,6 +1013,8 @@ export function sameScoreTeamAlternatives(
     const baseCrown = crownAt ? crownAt(p.position, sid) : null;
     for (const other of pool) {
       if (other === sid || fixedIds.has(other)) continue;
+      // 同队其他人只是换位，不是“换人”；换位由站位优化处理，且会把固定冠位位的第二礼装带错位。
+      if (originalSids.has(other)) continue;
       // 自动冠位只认名单成员：换人时若冠位身份变了，原礼装/第二礼装就不再合法（且分数不能直接沿用）。
       if (crownAt && crownAt(p.position, other) !== baseCrown) continue;
       if (eqMeta(meta(other), baseMeta) && effect(other)[0] === baseEffect[0] && effect(other)[1] === baseEffect[1]) {
@@ -1021,22 +1024,54 @@ export function sameScoreTeamAlternatives(
     choices.push(same);
   }
 
+  // 同分只看「换人后每个人的收益是否不变」，Cost 另外用累计差算：
+  // 多个位置可以同时换，必须把各格 Cost 差相加后再和剩余额度比较（不是逐格单独卡）。
+  const costOf = (sid: number): number => ctx.servants.get(sid)?.cost ?? 0;
+  const budget = costLimit === null ? Number.POSITIVE_INFINITY : costLimit - teamCost(ctx, team);
+  const options = choices.map((ids, i) => {
+    const base = costOf(players[i].servant_id);
+    return ids
+      .map((sid) => ({ sid, delta: costOf(sid) - base }))
+      .sort((a, b) => a.delta - b.delta || a.sid - b.sid);
+  });
+  const minRemaining: number[] = new Array(players.length + 1).fill(0);
+  for (let i = players.length - 1; i >= 0; i -= 1) {
+    let minDelta = Number.POSITIVE_INFINITY;
+    for (const o of options[i]) if (o.delta < minDelta) minDelta = o.delta;
+    minRemaining[i] = minRemaining[i + 1] + (Number.isFinite(minDelta) ? minDelta : 0);
+  }
+
   const out: Assign[] = [];
   let total = 0;
   const seenTeams = new Set<string>();
-  for (const combo of product(choices)) {
-    if (new Set(combo).size !== combo.length) continue;
-    const assign: Assign = new Map();
-    for (let i = 0; i < players.length; i++) {
-      const p = players[i];
-      assign.set(p.position, [combo[i], p.craft_id, p.second_craft_id]);
+  const picked: number[] = [];
+  const pickedSet = new Set<number>();
+  const walk = (i: number, delta: number): void => {
+    if (delta + minRemaining[i] > budget + 1e-9) return;
+    if (i === players.length) {
+      if (delta > budget + 1e-9) return;
+      const assign: Assign = new Map();
+      for (let k = 0; k < players.length; k += 1) {
+        const p = players[k];
+        assign.set(p.position, [picked[k], p.craft_id, p.second_craft_id]);
+      }
+      const teamKey = configPartitionKey(assign);
+      if (seenTeams.has(teamKey)) return;
+      seenTeams.add(teamKey);
+      total += 1;
+      if (out.length < limit) out.push(assign);
+      return;
     }
-    const teamKey = configPartitionKey(assign);
-    if (seenTeams.has(teamKey)) continue;
-    seenTeams.add(teamKey);
-    total += 1;
-    if (out.length < limit) out.push(assign);
-  }
+    for (const opt of options[i]) {
+      if (pickedSet.has(opt.sid)) continue;
+      pickedSet.add(opt.sid);
+      picked.push(opt.sid);
+      walk(i + 1, delta + opt.delta);
+      picked.pop();
+      pickedSet.delete(opt.sid);
+    }
+  };
+  walk(0, 0);
   return [out, total];
 }
 
@@ -2968,6 +3003,9 @@ async function searchTopTeamsCore(
   // 同分可替换阵容
   const altsCache = new Map<string, [number, number]>();
   const altsPool = sortedUniqueNums([...reduced, ...secondPoolIds]);
+  // 同分替补的候选不受“本轮粗搜池”限制：只换人、不加新阵容，直接从全部合规 Box 候选里找，
+  // 否则有些等价替换（例如低星从者）会因为没进 reduced/secondPool 而永远不出现。
+  const sameScorePool = playerCandidates;
   let poolCombos = 0;
   if (chooseCount > 0) {
     try {
@@ -2986,12 +3024,13 @@ async function searchTopTeamsCore(
     const [groups, total] = sameScoreTeamAlternatives(
       ctx,
       box,
-      altsPool,
+      sameScorePool,
       bp.fixed_servant_ids,
       entry.team,
       altsCache,
       100,
       crownAt,
+      req.cost_limit,
     );
     const slotOrder: string[] = item.team.filter((m: any) => !m.isSupport).map((m: any) => m.position);
     const headSidByPos = new Map<string, number>();
@@ -3076,8 +3115,8 @@ async function searchTopTeamsCore(
             personal_bonus: m.personalBonus ?? (bs ? bs.personal_bonus : 0),
             aura_bonus: m.auraBonus ?? (bs ? bs.aura_bonus : 0),
             max_bond: m.isMaxBond ?? (bs ? bs.max_bond : false),
-            bond_switch1: m.bondSwitch1 ?? false,
-            bond_switch2: m.bondSwitch2 ?? false,
+            bond_switch1: m.bondSwitch1 ?? (bs ? bs.bond_switch1 : false),
+            bond_switch2: m.bondSwitch2 ?? (bs ? bs.bond_switch2 : false),
             craft_id: m.craftId ?? null,
             second_craft_id: m.secondCraftId ?? null,
             is_crown: Boolean(m.isCrown),
@@ -3193,11 +3232,15 @@ async function searchTopTeamsCore(
           ...(supMember ? [{ ...supMember, position: supMember.position }] : []),
         ]);
         if (!team) continue;
-        const sortedAlt = sortFreePositions(team);
-        const evaluated = evaluateTeam(ctx, sortedAlt);
+        // 同分替补已按「原位换人」生成，礼装与冠位也按原位配好；不能再整体自由换位
+        // （固定冠位位上的第二礼装属于那个位置，连人带礼装搬走会把第二礼装搬到非冠位格）。
+        const evaluated = evaluateTeam(ctx, team);
         if (Math.abs(Number(evaluated.totalMultiplier) - targetScore) > 1e-9) continue;
+        // 换位/重排礼装也可能改 Cost：同分必须同时是合法队伍（最终再兜一次上限）。
+        const altCostUsed = Number(evaluated.costUsed ?? 0);
+        if (altCostUsed > req.cost_limit) continue;
         const ordered = (evaluated.team ?? []).filter((m: any) => !m.isSupport);
-        // 同分补替也必须满足冠位规则：不能把第二礼装留给非冠位从者（排序后冠位随人走，按最终站位复核）。
+        // 同分补替也必须满足冠位规则：不能把第二礼装留给非冠位从者（按最终站位复核）。
         const crownValid = ordered.every((m: any) => {
           const expected = crownAt(String(m.position), Number(m.servantId));
           if (Boolean(m.isCrown) !== expected) return false;
@@ -3216,9 +3259,12 @@ async function searchTopTeamsCore(
           changed: ordered.map((m: any) => (Number(m.servantId) !== (headSidByPos.get(m.position) ?? -1) ? 1 : 0)),
           supportCraftId: supMember ? (supMember.craftId ?? null) : null,
           supportSecondCraftId: supMember ? (supMember.secondCraftId ?? null) : null,
+          _costUsed: altCostUsed,
         });
       }
-      item.sameScoreTeams = kept.slice(0, ALT_CAP);
+      // 原阵容在界面里单独固定显示；其余同分替补按实际 Cost 从低到高排。
+      kept.sort((a: any, b: any) => Number(a._costUsed ?? 0) - Number(b._costUsed ?? 0));
+      item.sameScoreTeams = kept.slice(0, ALT_CAP).map(({ _costUsed, ...alt }: any) => alt);
       item.sameScoreTotal = Math.max(Number(item.sameScoreTotal ?? 0), kept.length);
     }
 

@@ -34,6 +34,7 @@ import {
   defaultTripRecheckCount,
   relaxedScoreUpperBound as relaxedScoreUpperBoundRef,
   rememberTeamKey,
+  sameScoreTeamAlternatives,
   type SearchHooks,
 } from "../src/search.ts";
 import { generateCraftCombinationsWithCost } from "../src/pool.ts";
@@ -1134,6 +1135,72 @@ check(
     `top1 分数应保持 11.976，实际 ${rows[0].totalMultiplier}`,
   );
   console.log(`       · 上限 ${req.cost_limit}｜top1 ${Number(rows[0].totalMultiplier).toFixed(3)} / Cost ${rows[0].costUsed}｜${rows.length} 行均未超限`);
+});
+
+check(
+  "same_score_cost_budget",
+  "同分替补不要求 Cost 相同：向下可用，向上按「原队 Cost + 累计差值 ≤ 上限」判断（111→114 可用，上限 113 时剔除）",
+  { needsCtx: true },
+)(async () => {
+  const dbPath = DB_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+  if (!dbPath) throw new Skip("本地没有 db/game.db");
+  const pillarCtx = await loadContext(dbPath, "jp", true);
+  const req = parseRequest({
+    box: [205400, 700900, 703000, 100100, 800100, 701000, 301000].map((id) => ({
+      id,
+      stage: "fourth",
+      maxBond: id === 800100 || id === 100100,
+      bondSwitch1: id === 800100,
+      bondSwitch2: id !== 800100 && id !== 100100,
+      personalBonus: 0,
+      auraBonus: 0,
+      costOverride: id === 800100 ? 16 : null,
+    })),
+    mode: "pillar",
+    costLimit: 117,
+    baseBond: 5436,
+    mainStoryBondBonus: 0.2,
+    crownPositions: ["front_left", "back_left"],
+    crownServantIds: [103600, 204400, 300800, 404800, 505500, 605100, 800100, 4000100],
+    crownAutoServants: true,
+  } as any);
+  const ctx = withServantCostOverrides(pillarCtx, costOverridesOf(req.box));
+  const box = new Map(req.box.map((b) => [Number(b.servant_id), b]));
+  const isCrown = (position: string, sid: number) =>
+    req.crown_positions.has(position) || (req.crown_auto_servants && req.crown_servant_ids.has(sid));
+  const member = (sid: number, position: string, craft: number | null, second: number | null) => {
+    const b = box.get(sid)!;
+    return new PlacedMember({
+      position, servant_id: sid, stage: "fourth",
+      max_bond: b.max_bond, bond_switch1: b.bond_switch1, bond_switch2: b.bond_switch2,
+      personal_bonus: b.personal_bonus, aura_bonus: b.aura_bonus,
+      craft_id: craft, second_craft_id: second, is_crown: isCrown(position, sid),
+    });
+  };
+  const team = new TeamConfig({
+    players: [
+      member(205400, "front_left", -10, 9401970),
+      member(700900, "front_middle", 9407480, null),
+      member(703000, "front_right", 9408800, null),
+      member(800100, "back_middle", 9408990, -10),
+      member(701000, "back_right", -10, null),
+    ],
+    support_position: "back_left", support_servant_id: 100100,
+    support_craft_id: 9408800, support_second_craft_id: 9408990,
+    crown_positions: new Set(req.crown_positions),
+    base_bond: req.base_bond, activity_bonus: req.activity_bonus, main_story_bond_bonus: req.main_story_bond_bonus,
+  });
+  const run = (limit: number) =>
+    sameScoreTeamAlternatives(ctx, box, [...box.keys()], new Set(), team, null, 100, isCrown, limit);
+  const hasRomulus = (groups: any[]) =>
+    groups.some((g) => [...g.values()].some((v: any) => v[0] === 301000));
+  const [g117, t117] = run(117);
+  const [g114, t114] = run(114);
+  const [g113, t113] = run(113);
+  require_(t117 === 2 && hasRomulus(g117), `上限 117 应包含罗穆路斯（111→114），实际 total=${t117}`);
+  require_(t114 === 2 && hasRomulus(g114), `上限 114 应刚好包含罗穆路斯，实际 total=${t114}`);
+  require_(t113 === 1 && !hasRomulus(g113), `上限 113 应剔除罗穆路斯，实际 total=${t113}`);
+  console.log(`       · 上限 117/114 含罗穆路斯；上限 113 剔除（同分组合 ${t117}/${t114}/${t113}）`);
 });
 
 function playersKeyOf(ids: number[]): string {
