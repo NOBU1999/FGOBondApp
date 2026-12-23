@@ -888,6 +888,40 @@ const App = {
     simpleExcludedSet() {
       return new Set(this.simpleExcludedServants.map(Number));
     },
+    /**
+     * 本次显示结果所用的冠位口径快照（存档结果里自带的 request）。
+     * 同分替补从来只带位置→从者/礼装，不带冠位标记；若沿用本行原阵容的 isCrown，
+     * 换了冠位名单成员后就会出现「不该是冠位的带冠位 / 非冠位却有两个礼装」。
+     */
+    resultCrownSpec() {
+      const p = this.lastResultSnapshot && this.lastResultSnapshot.payload;
+      if (!p) return null;
+      return {
+        positions: new Set((p.crownPositions || []).map(String)),
+        roster: new Set((p.crownServantIds || []).map(Number)),
+        auto: !!p.crownAutoServants,
+      };
+    },
+    /** 同分替补列表的原始缓存（按 rank）：模板一次渲染会多次询问，避免反复扫描整张表 */
+    sameScoreRawCache() {
+      const cache = new Map();
+      for (const r of this.results || []) {
+        const list = r && Array.isArray(r.sameScoreTeams) ? r.sameScoreTeams : [];
+        cache.set(Number(r && r.rank), list.filter((a) => a && Array.isArray(a.servantIds)));
+      }
+      return cache;
+    },
+    /** 简易排除后的同分列表缓存：排除名单或结果没变时只算一次 */
+    sameScoreFilterCache() {
+      const cache = new Map();
+      if (!this.simpleExcludedServants.length) return cache;
+      const ex = this.simpleExcludedSet;
+      for (const r of this.results || []) {
+        const raw = this.sameScoreList(r);
+        cache.set(Number(r.rank), raw.filter((a) => !(a.servantIds || []).some((sid) => ex.has(Number(sid)))));
+      }
+      return cache;
+    },
     filteredResults() {
       if (!this.simpleExcludedServants.length) return this.results;
       // ⚠️ 2026-10-16 修：不能只看本行头部那支队 —— 它的同分替补里可能还有干净的，
@@ -1492,9 +1526,13 @@ const App = {
      * ⚠️ 引擎返回的原列表见 sameScoreList()，反馈摘要/导出仍用原列表。
      */
     sameScoreListFiltered(result) {
-      const list = this.sameScoreList(result);
-      if (!this.simpleExcludedServants.length) return list;
-      return list.filter((a) => !this.hitSimpleExclusion(a.servantIds));
+      if (!this.simpleExcludedServants.length) return this.sameScoreList(result);
+      const cache = this.sameScoreFilterCache;
+      if (cache && typeof cache.get === "function" && result && result.rank !== undefined) {
+        const hit = cache.get(Number(result.rank));
+        if (Array.isArray(hit)) return hit;
+      }
+      return this.sameScoreList(result).filter((a) => !this.hitSimpleExclusion(a.servantIds));
     },
     /** 被简易排除藏起来的替补条数（给提示用） */
     sameScoreHiddenCount(result) {
@@ -1512,8 +1550,56 @@ const App = {
     },
     // ---------------- 同分可替换阵容（引擎 sameScoreTeams；旧引擎没这个字段 → 全部退化为空）----------------
     sameScoreList(result) {
+      const cache = this.sameScoreRawCache;
+      if (cache && typeof cache.get === "function" && result && result.rank !== undefined) {
+        const hit = cache.get(Number(result.rank));
+        if (Array.isArray(hit)) return hit;
+      }
       const list = result && Array.isArray(result.sameScoreTeams) ? result.sameScoreTeams : [];
       return list.filter((a) => a && Array.isArray(a.servantIds));
+    },
+    /** 旧存档里引擎没按「自动冠位」校验过的替补：去掉把第二礼装放在非冠位从者上的条目 */
+    crownSpecFromRequest(request) {
+      if (!request) return null;
+      return {
+        positions: new Set((request.crownPositions || []).map(String)),
+        roster: new Set((request.crownServantIds || []).map(Number)),
+        auto: !!request.crownAutoServants,
+      };
+    },
+    /**
+     * 这一条同分替补在给定冠位口径下是否合法。
+     * 必须按界面最终落位（altSlots：本行留下的人坐回原位）后的位置判断：
+     * 人工勾的冠位位跟位置走，重排后可能把带第二礼装的元组挪到非冠位位置。
+     */
+    sameScoreAltCrownValid(result, alt, spec) {
+      if (!spec || !alt) return true;
+      const slots = this.altSlots(result, alt);
+      for (const s of slots) {
+        if (s.secondCraftId === null || s.secondCraftId === undefined) continue;
+        const crown = spec.positions.has(String(s.position)) || (spec.auto && spec.roster.has(Number(s.servantId)));
+        if (!crown) return false;
+      }
+      return true;
+    },
+    /**
+     * 打开旧存档时清掉按现行冠位规则不合法的同分替补；
+     * 修复引擎之后的新结果本来就不会有这类条目，这里是给已有存档/旧引擎兜底。
+     */
+    sanitizeSameScoreCrown(rows, request) {
+      const spec = this.crownSpecFromRequest(request);
+      if (!spec || !Array.isArray(rows)) return 0;
+      let removed = 0;
+      for (const r of rows) {
+        const list = r && Array.isArray(r.sameScoreTeams) ? r.sameScoreTeams : null;
+        if (!list) continue;
+        const kept = list.filter((a) => this.sameScoreAltCrownValid(r, a, spec));
+        if (kept.length !== list.length) {
+          removed += list.length - kept.length;
+          r.sameScoreTeams = kept;
+        }
+      }
+      return removed;
     },
     sameScoreCount(result) {
       return this.sameScoreListFiltered(result).length;
@@ -1621,9 +1707,6 @@ const App = {
     // 下拉里一条成员：从者 + 礼装都取自**这一条自己**（合并同分行后，不同条的礼装可能不一样）
     sameScoreMember(result, slot) {
       if (!slot) return null;
-      const base = ((result && result.team) || [])
-        .filter((m) => !m.isSupport)
-        .find((m) => String(m.position) === String(slot.position)) || {};
       const craft = this.craftById(slot.craftId);
       const secondCraft = this.craftById(slot.secondCraftId);
       return {
@@ -1632,7 +1715,8 @@ const App = {
         servantId: slot.servantId,
         // 这一位跟本行相比是不是换了人（界面用它把换掉的头像描个橙边，一眼看到差异）
         changed: !!slot.changed,
-        name: this.resultMemberName({ ...base, servantId: slot.servantId }),
+        // 不能用本行同位置的旧成员兜底：它带着旧从者的 name，会把换上来的人显示成旧名字
+        name: this.resultMemberName({ servantId: slot.servantId }),
         craftId: slot.craftId,
         secondCraftId: slot.secondCraftId,
         craftName: (craft && craft.name) || "",
@@ -1837,8 +1921,15 @@ const App = {
      * 而 bonusDetail / traitHits 这类**算出来的**字段客户端算不出来，只能保持原样
      * （同分替补由恒等式展开、数值本与本题相同，见 search 模块那段注释）。
      */
-    displayedMemberWithSlot(m, servantId, craftId, secondCraftId) {
+    /** 同分替补里这一位是否算冠位（按本次请求的冠位名单快照重算；拿不到快照 → undefined，沿用旧值） */
+    crownForDisplayedMember(position, servantId) {
+      const spec = this.resultCrownSpec;
+      if (!spec) return undefined;
+      return spec.positions.has(String(position)) || (spec.auto && spec.roster.has(Number(servantId)));
+    },
+    displayedMemberWithSlot(m, servantId, craftId, secondCraftId, isCrown) {
       const next = { ...m, servantId, craftId, secondCraftId };
+      if (isCrown !== undefined) next.isCrown = Boolean(isCrown);
       const s = this.servantMap[servantId];
       if (s && s.name) next.name = s.name;
       if (craftId !== m.craftId) {
@@ -1891,11 +1982,13 @@ const App = {
           );
         }
         const slot = byPos[String(m.position)] || {};
+        const sid = slot.servantId !== undefined ? slot.servantId : m.servantId;
         return this.displayedMemberWithSlot(
           m,
-          slot.servantId !== undefined ? slot.servantId : m.servantId,
+          sid,
           slot.craftId !== undefined ? slot.craftId : m.craftId,
           slot.secondCraftId !== undefined ? slot.secondCraftId : m.secondCraftId,
+          this.crownForDisplayedMember(m.position, sid),
         );
       });
 
@@ -1936,9 +2029,20 @@ const App = {
     craftLineupIndex(result) {
       return this.sameScoreChoiceIndex(result);
     },
-    /** 替换表里这一格用的键：阵容下标 + 位置（各阵容各记各的，切回去还在） */
+    /**
+     * 当前显示阵容的**稳定身份**：在未过滤原列表里的下标。
+     * sameScoreChoice 记的本来就是原始下标；简易排除会把过滤后下标整体挪位，
+     * 所以礼装替换不能拿「过滤后下标」当 key（否则换一支、或排除名单一变，旧礼装会套到别人身上）。
+     */
+    craftOverrideLineupIndex(result) {
+      const idx = this.craftLineupIndex(result);
+      if (idx < 0) return -1;
+      const alt = this.sameScoreListFiltered(result)[idx];
+      return alt ? this.sameScoreList(result).indexOf(alt) : -1;
+    },
+    /** 替换表里这一格用的键：阵容原始下标 + 位置（各阵容各记各的，切回去还在） */
     craftOverrideKey(result, position, slot) {
-      return `${this.craftLineupIndex(result)}:${position}#${slot}`;
+      return `${this.craftOverrideLineupIndex(result)}:${position}#${slot}`;
     },
     /**
      * 当前显示的这套阵容的「位置 → 礼装」清单（本行原阵容 / 同分阵容都适用）。
@@ -2115,7 +2219,7 @@ const App = {
       const rank = Number(result && result.rank);
       const row = (this.craftOverride || {})[rank];
       if (!row) return false;
-      const prefix = `${this.craftLineupIndex(result)}:`;
+      const prefix = `${this.craftOverrideLineupIndex(result)}:`;
       return Object.keys(row).some((k) => k.startsWith(prefix));
     },
     /** 这一行**任何**阵容有没有替换过（右上角 ⟲ 的显示条件之一） */
@@ -2178,7 +2282,7 @@ const App = {
       const rank = Number(result && result.rank);
       const row = (this.craftOverride || {})[rank];
       if (!row || !Object.keys(row).length || !Array.isArray(team) || !team.length) return team;
-      const prefix = `${this.craftLineupIndex(result)}:`;
+      const prefix = `${this.craftOverrideLineupIndex(result)}:`;
       const pick = (position, slot) => {
         const key = `${prefix}${position}#${slot}`;
         return Object.prototype.hasOwnProperty.call(row, key) ? Number(row[key]) : undefined;
@@ -5084,6 +5188,8 @@ const App = {
       const bundle = Array.isArray(saved.result) ? { results: saved.result, stats: null } : saved.result;
       const rows = bundle.results || [];
       if (!rows.length) return false;
+      // 旧存档的同分替补没有按自动冠位校验过：打开时先剔除不合法的条目（新引擎结果已自带校验）
+      this.sanitizeSameScoreCrown(rows, saved.request || null);
       this.results = plainClone(rows);
       this.lastSearchStats = bundle.stats || null;
       this.lastResultSnapshot = {
@@ -5763,6 +5869,7 @@ const App = {
         if (this.superPartial && !allResults.length) {
           this.error = "已停止：这次还没来得及算出任何队伍，下次可以多等一会儿再点停止";
         }
+        this.sanitizeSameScoreCrown(allResults, payload);
         this.results = allResults;
         this.craftOverride = {};
         this.craftAltOpen = null;
