@@ -2420,8 +2420,11 @@ const App = {
           if (slot.craftId) fixedCraftTexts.push(`${this.craftById(slot.craftId)?.name || slot.craftId}@${this.positionLabel(pos)}`);
         }
         const supportSlot = this.slots.find((s) => s.isSupport);
-        const supportText = supportSlot && supportSlot.servantId
-          ? `${this.servantMap[supportSlot.servantId]?.name || supportSlot.servantId}` + (supportSlot.craftId ? `｜礼装：${this.craftById(supportSlot.craftId)?.name || supportSlot.craftId}` : "")
+        // 2026-12-23：助战位还在但没选从者 ⇒ 引擎会按旧口径自动选一位助战（不是 6 个自家位）
+        const supportText = supportSlot
+          ? (supportSlot.servantId
+            ? `${this.servantMap[supportSlot.servantId]?.name || supportSlot.servantId}` + (supportSlot.craftId ? `｜礼装：${this.craftById(supportSlot.craftId)?.name || supportSlot.craftId}` : "")
+            : "自动（未指定时由引擎选择）")
           : "无（按 6 个自家从者算）";
         lines.push("");
         lines.push("【用于计算的队伍配置】");
@@ -5018,18 +5021,18 @@ const App = {
           else fresh[idx].craftId = f.craftId;
         }
       });
-      // 助战位：预设里**真有助战从者**时才算一格。没有 = 6 个自家位（2026-12-13，支持全自出）
+      // 2026-12-23：预设里只要还留着「助战位」（supportPosition 有值），加载后就保留这一格；
+      // 即使当时没选助战从者（supportId = null），也不能变成 6 个自家位（引擎会按旧口径自动选助战）。
+      // supportPosition 也为 null 才是「取消助战」后的 6 个自家位。
       let idx = -1;
-      if (support.servantId) {
-        if (supportPosition && POSITION_KEYS.includes(supportPosition)) {
-          idx = POSITION_KEYS.indexOf(supportPosition);
-        } else {
-          const used = fresh.findIndex((s) => s.servantId === support.servantId);
-          idx = used >= 0 ? used : fresh.findIndex((s) => s.servantId === null);
-        }
+      if (supportPosition && POSITION_KEYS.includes(supportPosition)) {
+        idx = POSITION_KEYS.indexOf(supportPosition);
+      } else if (support.servantId) {
+        const used = fresh.findIndex((s) => s.servantId === support.servantId);
+        idx = used >= 0 ? used : fresh.findIndex((s) => s.servantId === null);
       }
       if (idx >= 0) {
-        fresh[idx].servantId = support.servantId;
+        if (support.servantId) fresh[idx].servantId = support.servantId;
         if (support.craftId !== null && support.craftId !== undefined) fresh[idx].craftId = support.craftId;
         if (support.secondCraftId !== null && support.secondCraftId !== undefined) fresh[idx].secondCraftId = support.secondCraftId;
         fresh[idx].isSupport = true;

@@ -370,10 +370,10 @@ function* product(choices: number[][]): Generator<number[]> {
 // ---------------------------------------------------------------------------
 // 特性协同（对齐 _matches_any_trait_craft、_multi_trait_count）
 //
-// 2026-12-13：这里原来的 `chooseSupport`（助战位没指定从者时"挑图鉴号最小的那个"）
-// 整段删掉了。它会凭空给队伍塞一个跟 Box 无关、跟阵容无关的人，还会让全队吃到
-// 「助战在前排 +4%」和「助战礼装 +5%」。现在口径是：没指定助战从者 = 不借助战
-// （6 格全是自家位，见 blueprint.ts）。
+// 2026-12-23：助战位存在但未指定从者时，prepareBlueprint 会按旧口径自动补一位可用助战
+// （chooseAutoSupportServantId，见 blueprint.ts），所以这里 support_servant_id 已有值。
+// 只有「取消助战」、完全没有助战位时，support_position / support_servant_id 才都是 null
+// （6 个自家位）。
 // ---------------------------------------------------------------------------
 
 export function matchesAnyTraitCraft(
@@ -1911,7 +1911,7 @@ async function searchTopTeamsCore(
     const servantSetIds = [...usedPlayers].sort((a, b) => a - b);
     const servantSetKey = servantSetIds.join(",");
 
-    // 不再自动补助战：没指定就是没有（supportId === null ⇒ 队伍只有自家从者）
+    // bp.support_servant_id 已由 prepareBlueprint 解析（指定 / 未指定时自动 / 取消助战 = null）
     const supportId = supportServantId;
 
     const mapping = greedyMapping(ctx, box, extras, bp.free_servant_positions);

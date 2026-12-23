@@ -49,6 +49,7 @@ import { MASH_SERVANT_ID, POSITIONS } from "../src/models.ts";
 import { setBounded } from "../src/cacheWindow.ts";
 import { PlacedMember, TeamConfig } from "../src/team.ts";
 import { evaluateTeam } from "../src/evaluate.ts";
+import { servantInClassGroup } from "../src/teamBuild.ts";
 import { downloadJsonGzip, downloadRangeRaw, downloadToCache, gunzipIfNeeded, normalizeEtag } from "../src/dataFetch.ts";
 import type { DataContext } from "../src/calculator.ts";
 
@@ -1542,9 +1543,10 @@ check(
   const req = parseRequest({
     box: ids.map((id) => ({ id, stage: "fourth", maxBond: false })),
     fixedServants: POSITIONS.map((position, i) => ({ position, servantId: ids[i] })),
-    // 界面「取消助战」后发的就是空的 support；这里故意留一个 position（老预设的形状），
-    // 它也不该再占掉一格
-    support: { position: "front_right" },
+    // 界面右键「取消助战」后没有任何助战位（support 为空）⇒ 才走 6 个自家位。
+    // （2026-12-23：原来这里故意留一个 position 的空助战位，现在会按旧口径自动补助战，
+    //   不能再当成「不借助战」。）
+    support: null,
     costLimit: 116,
     topN: 20,
     timeoutMs: 20000,
@@ -1605,6 +1607,51 @@ check(
   require_(sup.length === 1, `应当正好 1 位助战（实际 ${sup.length}）`);
   require_(String(sup[0].position) === "front_right", `助战应落在 front_right（实际 ${sup[0].position}）`);
   require_(Number(sup[0].servantId) === supportSid, "助战应当就是请求里指定的那位");
+  const back = players.find((m) => String(m.position).startsWith("back"));
+  require_(back, "应当有后排成员");
+  require_(
+    Math.abs(Number(back.bonusDetail?.frontlineBonus ?? -1) - 0.04) < 1e-12,
+    `助战在前排时后排应有 +4%（实际 ${back.bonusDetail?.frontlineBonus}）`,
+  );
+});
+
+// ---------------- 2026-12-23：空助战位按优化前口径自动补助战 ----------------
+check(
+  "empty_support_auto_pick",
+  "助战位还在但未选助战从者：按优化前口径自动补助战（5 自家 + 1 助战），不退化成 6 个自家位",
+  { needsCtx: true },
+)(async () => {
+  const ctx = await loadCtx();
+  const ids = await cheapServantIds(6);
+  const own = ids.slice(0, 5);
+  const ownPositions = POSITIONS.filter((p) => p !== "front_right");
+  const req = parseRequest({
+    box: ids.map((id) => ({ id, stage: "fourth", maxBond: false })),
+    fixedServants: ownPositions.map((position, i) => ({ position, servantId: own[i] })),
+    support: { position: "front_right" }, // 没有 servantId：界面上只标了助战位
+    costLimit: 116,
+    topN: 20,
+    timeoutMs: 20000,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+  });
+  const res = await searchTopTeams(ctx, req, null, null);
+  require_(res && res.status === "success", `应当成功（实际 ${res && res.status}）`);
+  const team: any[] = (res.top20 && res.top20[0] && res.top20[0].team) || [];
+  const players = team.filter((m) => !m.isSupport);
+  const sups = team.filter((m) => m.isSupport);
+  require_(players.length === 5, `应当只有 5 位自家从者（实际 ${players.length}）`);
+  require_(sups.length === 1, `应当正好 1 位助战（实际 ${sups.length}）`);
+  require_(String(sups[0].position) === "front_right", `助战应落在 front_right（实际 ${sups[0].position}）`);
+  const expected = Math.min(
+    ...[...ctx.servants.keys()].filter((sid) => !req.excluded_servant_ids.has(sid) && servantInClassGroup(ctx, sid, req.class_group)),
+  );
+  require_(
+    Number(sups[0].servantId) === expected,
+    `应按优化前口径自动选图鉴号最小的可用助战 #${expected}（实际 #${sups[0].servantId}）`,
+  );
   const back = players.find((m) => String(m.position).startsWith("back"));
   require_(back, "应当有后排成员");
   require_(

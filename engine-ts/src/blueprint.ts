@@ -23,6 +23,21 @@ export function chooseSupportPosition(
   return POSITIONS[POSITIONS.length - 1];
 }
 
+/**
+ * 助战位还在、但还没指定助战从者时的口径（回到 2026-12-13「6 个自家位」之前）：
+ * 从已收录从者里自动选一位可用助战（图鉴号最小、符合职阶筛选、未在排除名单里）。
+ * 只有「取消助战」后完全没有助战位（support.position === null）才走 6 个自家位。
+ */
+function chooseAutoSupportServantId(ctx: DataContext, req: CalculationRequest): number | null {
+  let best: number | null = null;
+  for (const sid of ctx.servants.keys()) {
+    if (req.excluded_servant_ids.has(sid)) continue;
+    if (!servantInClassGroup(ctx, sid, req.class_group)) continue;
+    if (best === null || sid < best) best = sid;
+  }
+  return best;
+}
+
 export function prepareBlueprint(req: CalculationRequest, ctx: DataContext): Blueprint {
   if (req.class_group && !(req.class_group in CLASS_GROUPS)) {
     throw new Error(`未知职阶筛选: ${req.class_group}`);
@@ -140,12 +155,13 @@ export function prepareBlueprint(req: CalculationRequest, ctx: DataContext): Blu
     );
   }
 
-  // 助战位只在「真的指定了助战从者」时才占一格；没指定 ⇒ 6 格全是自家位
-  // （2026-12-13 用户需求：支持「全部自出 6 人」。以前这里会给空助战位自动挑一个从者，
-  //  还按「借来的人在前排、带午茶」给全队加分 —— 等于凭空多出一个人且凭空加分。）
+  // 2026-12-23：只要界面上还有一格标成「助战位」（support.position 有值），
+  // 即使还没选助战从者，这一格也保留给助战，不能悄悄退化成 6 个自家位。
+  // 只有右键「取消助战」后完全没有助战位（position 为 null）才走 6 个自家位。
+  const hasSupportSlot = manualSupport.servant_id !== null || manualSupport.position !== null;
   const playerSlotsAll = [...rawSlots.values()];
   let supportPosition: string | null = null;
-  if (manualSupport.servant_id !== null) {
+  if (hasSupportSlot) {
     supportPosition = chooseSupportPosition(req, playerSlotsAll);
     const supportSlot = rawSlots.get(supportPosition)!;
     if (supportSlot.fixed_servant_id !== null) {
@@ -225,9 +241,18 @@ export function prepareBlueprint(req: CalculationRequest, ctx: DataContext): Blu
     .filter((cs) => cs.fixed_craft_id === null)
     .map((cs) => cs.position);
 
+  // 助战位在、但没指定助战从者：按优化前的口径自动选一位可用助战。
+  let supportServantId = manualSupport.servant_id;
+  if (supportPosition !== null && supportServantId === null) {
+    supportServantId = chooseAutoSupportServantId(ctx, req);
+    if (supportServantId === null) {
+      throw new Error("没有可用的助战从者：请选择助战从者、取消助战，或调整职阶筛选 / 排除名单");
+    }
+  }
+
   return new Blueprint({
     support_position: supportPosition,
-    support_servant_id: manualSupport.servant_id,
+    support_servant_id: supportServantId,
     // 没有助战从者 ⇒ 挂在助战位上的礼装也没有意义（不参与计算）
     support_craft_id: supportPosition === null ? null : manualSupport.craft_id,
     support_second_craft_id: supportPosition === null ? null : manualSupport.second_craft_id,
