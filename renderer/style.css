@@ -2261,3 +2261,60 @@ label.team-config-check {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* ---------- 职阶图标多选筛选（选择从者 / Box 管理 / 排除管理） ---------- */
+.class-filter { position: relative; flex: 0 0 auto; }
+.class-filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 33px;
+  padding: 6px 10px;
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.class-filter-trigger:hover { background: var(--panel2); }
+.class-filter-caret {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--muted);
+}
+.class-filter-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 80;
+  padding: 10px;
+  background: #1e1e32;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .58);
+}
+.class-filter-grid { display: grid; grid-template-columns: repeat(6, 56px); gap: 6px; }
+.class-filter-icon {
+  display: block;
+  width: 56px;
+  height: 56px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  line-height: 0;
+}
+.class-filter-icon:hover, .class-filter-icon:active { background: transparent; }
+.class-filter-icon img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+@media (max-width: 640px) {
+  .class-filter-grid { grid-template-columns: repeat(5, 44px); gap: 4px; }
+  .class-filter-icon { width: 44px; height: 44px; }
+}

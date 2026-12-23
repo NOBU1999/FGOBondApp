@@ -76,6 +76,13 @@ const CROWN_CLASS_GROUPS = {
   ],
 };
 
+// 职阶筛选弹窗（选择从者 / Box 管理 / 排除管理）里的 EX 快捷组：
+// 只包含能在这三处单独筛的 8 个 Extra 职阶；Beast 的其它形态沿用 matchesClassFilter 的 includes("beast") 口径。
+const CLASS_FILTER_EX_GROUPS = {
+  ex1: ["Ruler", "Avenger", "MoonCancer", "Shielder"],
+  ex2: ["AlterEgo", "Foreigner", "Pretender", "Beast"],
+};
+
 // ---------------------------------------------------------------------------
 // 冠位名额（名单）：2026-12-05 起和「组」脱钩，改成按**单个职阶**
 // - 7 个普通职阶各 1 格
@@ -371,7 +378,7 @@ const App = {
       otherCrafts: [],
       allCrafts: [],
       box: {}, // id -> {checked, stage, maxBond, switch1, switch2, personalBonus}
-      boxFilter: { keyword: "", class: "all", rarity: "all", owned: "all", maxBond: "all" },
+      boxFilter: { keyword: "", class: [], rarity: "all", owned: "all", maxBond: "all" },
       batchBonus: 0,
       slots: makeSlots(),
       dragState: { type: null, slotIndex: null, craftIndex: null },
@@ -432,12 +439,12 @@ const App = {
       superPartial: false,
       targetServantId: null,
       targetServantKeyword: "",
-      overlay: { visible: false, slotIndex: null, target: "servant", craftIndex: 0, keyword: "", classFilter: "all", rarityFilter: "all", ownedOnly: true, craftType: "bond", sortBy: "collectionNo", sortOrder: "desc" },
+      overlay: { visible: false, slotIndex: null, target: "servant", craftIndex: 0, keyword: "", classFilter: [], rarityFilter: "all", ownedOnly: true, craftType: "bond", sortBy: "collectionNo", sortOrder: "desc" },
       boxModalVisible: false,
       exclusionModalVisible: false,
       exclusionTab: "servant",
       exclusionKeyword: "",
-      exclusionClass: "all",
+      exclusionClass: [],
       exclusionRarity: "all",
       exclusionMaxBond: "all",
       exclusionSortBy: "collectionNo",
@@ -2841,11 +2848,18 @@ const App = {
     },
     slotPosition(i) { return POSITION_KEYS[i]; },
     matchesClassFilter(servantClass, filterValue) {
-      if (!filterValue || filterValue === "all") return true;
+      // 2026-12-23：职阶筛选改为多选（数组）；空数组 / 旧值 "all" 仍表示全部。
+      const list = Array.isArray(filterValue)
+        ? filterValue
+        : (!filterValue || filterValue === "all" ? [] : [filterValue]);
+      if (!list.length || list.includes("all")) return true;
       const c = String(servantClass || "").toLowerCase();
-      const f = String(filterValue).toLowerCase();
-      if (f === "beast") return c.includes("beast");
-      return c === f;
+      return list.some((f) => {
+        const ff = String(f || "").toLowerCase();
+        if (!ff || ff === "all") return true;
+        if (ff === "beast") return c.includes("beast");
+        return c === ff;
+      });
     },
     matchesCrownClassFilter(servantClass, crownFilter) {
       const groups = CROWN_CLASS_GROUPS[crownFilter];
@@ -4118,7 +4132,7 @@ const App = {
         target,
         craftIndex,
         keyword: "",
-        classFilter: "all",
+        classFilter: [],
         rarityFilter: "all",
         ownedOnly: true,
         craftType: "bond",
@@ -7043,10 +7057,7 @@ const App = {
         </div>
         <div class="filters">
           <input v-model="overlay.keyword" placeholder="搜索" />
-          <select v-if="overlay.target === 'servant'" v-model="overlay.classFilter">
-            <option value="all">全部职阶</option>
-            <option v-for="c in classOptions" :key="c" :value="c">{{ c }}</option>
-          </select>
+          <class-filter-menu v-if="overlay.target === 'servant'" v-model="overlay.classFilter"></class-filter-menu>
           <select v-if="overlay.target === 'servant'" v-model="overlay.rarityFilter">
             <option value="all">全部星级</option>
             <option v-for="n in [1,2,3,4,5]" :key="n" :value="n">{{ n }}★</option>
@@ -7100,7 +7111,7 @@ const App = {
         </div>
         <div class="filters">
           <input v-model="boxFilter.keyword" placeholder="搜索从者" />
-          <select v-model="boxFilter.class"><option value="all">全部职阶</option><option v-for="c in classOptions" :key="c" :value="c">{{ c }}</option></select>
+          <class-filter-menu v-model="boxFilter.class"></class-filter-menu>
           <select v-model="boxFilter.rarity"><option value="all">全部星级</option><option v-for="n in [1,2,3,4,5]" :key="n" :value="n">{{ n }}★</option></select>
           <select v-model="boxFilter.owned"><option value="all">持有：全部</option><option value="owned">持有</option><option value="notOwned">未持有</option></select>
           <select v-model="boxFilter.maxBond"><option value="all">牵绊筛选：全部</option><option value="max">满绊</option><option value="notMax">未满绊</option></select>
@@ -7328,7 +7339,7 @@ const App = {
         </div>
         <div v-if="exclusionTab === 'servant'" class="filters">
           <input v-model="exclusionKeyword" placeholder="搜索从者" />
-          <select v-model="exclusionClass"><option value="all">全部职阶</option><option v-for="c in classOptions" :key="c" :value="c">{{ c }}</option></select>
+          <class-filter-menu v-model="exclusionClass"></class-filter-menu>
           <select v-model="exclusionRarity"><option value="all">全部星级</option><option v-for="n in [1,2,3,4,5]" :key="n" :value="n">{{ n }}★</option></select>
           <select v-model="exclusionMaxBond"><option value="all">牵绊筛选：全部</option><option value="max">满绊</option><option value="notMax">未满绊</option></select>
           <select v-model="exclusionSortBy" title="排序方式">
@@ -8172,7 +8183,78 @@ const ProgressBar = {
   `,
 };
 
-App.components = { ProgressBar };
+/**
+ * 职阶筛选弹窗（2026-12-23）：替代原先的三个“职阶”下拉（选择从者 / Box 管理 / 排除管理）。
+ * 图标两态：选中金卡、未选中铜卡（没有 hover 样式变化，也没有文字标签）。
+ * 点开后可多选；空数组 = 全部职阶；EX1 / EX2 是快捷组（勾上 / 取消组内四个职阶）。
+ */
+const ClassFilterMenu = {
+  name: "ClassFilterMenu",
+  props: { modelValue: { type: Array, default: () => [] } },
+  emits: ["update:modelValue"],
+  data() { return { open: false }; },
+  computed: {
+    selected() { return Array.isArray(this.modelValue) ? this.modelValue : []; },
+    classList() { return CLASSES; },
+    label() { return this.selected.length ? "已选 " + this.selected.length + " 个职阶" : "全部职阶"; },
+    allOn() { return this.selected.length === 0; },
+  },
+  methods: {
+    iconSrc(key, on) { return "./assets/class-icons/" + (on ? "gold" : "bronze") + "-" + key + ".png"; },
+    isOn(c) { return this.selected.includes(c); },
+    groupOn(g) { return CLASS_FILTER_EX_GROUPS[g].every((c) => this.selected.includes(c)); },
+    setSelected(list) { this.$emit("update:modelValue", list); },
+    clearClasses() { this.setSelected([]); },
+    toggleClass(c) {
+      const set = new Set(this.selected);
+      if (set.has(c)) set.delete(c); else set.add(c);
+      this.setSelected(CLASSES.filter((x) => set.has(x)));
+    },
+    toggleGroup(g) {
+      const group = CLASS_FILTER_EX_GROUPS[g];
+      const set = new Set(this.selected);
+      if (group.every((c) => set.has(c))) group.forEach((c) => set.delete(c));
+      else group.forEach((c) => set.add(c));
+      this.setSelected(CLASSES.filter((x) => set.has(x)));
+    },
+    onDocClick(e) { if (this.open && this.$el && !this.$el.contains(e.target)) this.open = false; },
+    onDocKeydown(e) { if (e.key === "Escape") this.open = false; },
+  },
+  mounted() {
+    document.addEventListener("click", this.onDocClick);
+    document.addEventListener("keydown", this.onDocKeydown);
+  },
+  beforeUnmount() {
+    document.removeEventListener("click", this.onDocClick);
+    document.removeEventListener("keydown", this.onDocKeydown);
+  },
+  template: `
+    <div class="class-filter">
+      <button type="button" class="class-filter-trigger" :aria-expanded="open ? 'true' : 'false'" aria-haspopup="true" @click="open = !open">
+        <span>{{ label }}</span>
+        <span class="class-filter-caret" aria-hidden="true"></span>
+      </button>
+      <div v-if="open" class="class-filter-popover">
+        <div class="class-filter-grid">
+          <button type="button" class="class-filter-icon" :aria-pressed="allOn ? 'true' : 'false'" aria-label="全部职阶" @click="clearClasses">
+            <img :src="iconSrc('all', allOn)" alt="" />
+          </button>
+          <button v-for="c in classList" :key="c" type="button" class="class-filter-icon" :aria-pressed="isOn(c) ? 'true' : 'false'" :aria-label="c" @click="toggleClass(c)">
+            <img :src="iconSrc(c, isOn(c))" alt="" />
+          </button>
+          <button type="button" class="class-filter-icon" :aria-pressed="groupOn('ex1') ? 'true' : 'false'" aria-label="EX1（尺仇月盾）" @click="toggleGroup('ex1')">
+            <img :src="iconSrc('ex1', groupOn('ex1'))" alt="" />
+          </button>
+          <button type="button" class="class-filter-icon" :aria-pressed="groupOn('ex2') ? 'true' : 'false'" aria-label="EX2（他外伪兽）" @click="toggleGroup('ex2')">
+            <img :src="iconSrc('ex2', groupOn('ex2'))" alt="" />
+          </button>
+        </div>
+      </div>
+    </div>
+  `,
+};
+
+App.components = { ProgressBar, ClassFilterMenu };
 App.computed.stageOptions = () => STAGES;
 App.computed.classOptions = () => CLASSES;
 

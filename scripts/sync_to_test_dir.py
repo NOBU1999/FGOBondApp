@@ -83,6 +83,8 @@ def asar_sync_files() -> list:
     files += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "shared").rglob("*.mjs"))
     # 礼装卡面用 glob：以后补图不用再改这份清单（手写清单漏项踩过一次，见坑 106）
     files += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "renderer" / "assets" / "craftface").glob("*.png"))
+    # 2026-12-23 职阶筛选图标（金/铜 + EX1/EX2）
+    files += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "renderer" / "assets" / "class-icons").glob("*.png"))
     return files
 
 # 直接放在 MyFGOApp 下的文件（不进 asar）
