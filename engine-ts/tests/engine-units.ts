@@ -1009,6 +1009,12 @@ check(
   };
   const off = await runOnce(false);
   const on = await runOnce(true);
+  for (const row of [...off, ...on]) {
+    require_(
+      Number(row.costUsed) <= base.costLimit,
+      `#${row.rank} 自动冠位换位后 Cost 超上限：${row.costUsed} > ${base.costLimit}`,
+    );
+  }
   if (!off.length || !on.length) throw new Skip("搜索没出结果（预算太小）");
   const rosterSet = new Set(roster.map(Number));
   const crownsOf = (row: any): string[] =>
@@ -1065,6 +1071,69 @@ check(
   console.log(
     `       · 关 top1 ${topOff.toFixed(3)} ｜ 开 top1 ${topOn.toFixed(3)} ｜ 自动冠位命中 ${autoSeen} 处 ｜ 同分替补 ${altSeen} 条`,
   );
+});
+
+check(
+  "crown_position_cost_guard",
+  "自动冠位换位不能把 Cost 抬高到上限外：名单成员坐到固定冠位位会少一个 0 Cost 第二槽",
+  { needsCtx: true },
+)(async () => {
+  const dbPath = DB_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+  if (!dbPath) throw new Skip("本地没有 db/game.db");
+  const pillarCtx = await loadContext(dbPath, "jp", true);
+  const excluded = [
+    -20, -21, -22, 9311310, 9311320, 9311330, 9311340, 9311350, 9311360, 9311370,
+    9311380, 9311390, 9311400, 9311410, 9311420, 9311430, 9311440, 9311450, 9311460,
+    9311470, 9311480, 9311490, 9311500, 9311510, 9409210, 9409320, 9409490, 9409790,
+  ];
+  const req = parseRequest({
+    box: [800100, 900100, 300800, 901100, 304800, 604200].map((id) => ({
+      id,
+      stage: "fourth",
+      maxBond: false,
+      bondSwitch1: false,
+      bondSwitch2: true,
+      personalBonus: 0,
+      auraBonus: 0,
+      costOverride: id === 800100 ? 16 : null,
+    })),
+    mode: "pillar",
+    costLimit: 117,
+    craftPoolSize: 60,
+    sortMode: "multiplier",
+    strategy: "total_max",
+    baseBond: 0,
+    activityBonus: 0,
+    mainStoryBondBonus: 0.2,
+    crownPositions: ["front_left", "front_right"],
+    crownServantIds: [105600, 204300, 304800, 403200, 503000, 604200, 704700, 901400, 2801200],
+    crownAutoServants: true,
+    support: { position: "front_left", servantId: 300800, craftId: -5, secondCraftId: 9403520 },
+    excludedCraftIds: excluded,
+    supportExcludedCraftIds: excluded,
+    genericCraftLimits: { "-10": 5, "-20": 1, "-21": 1, "-22": 2 },
+    searchOrder: "craft",
+    neighborhood: "deep",
+    superMode: 2.5,
+    serverRegion: "jp",
+    topN: 20,
+    timeoutMs: 60000,
+  } as any);
+  const ctx = withServantCostOverrides(pillarCtx, costOverridesOf(req.box));
+  const res = await searchTopTeams(ctx, req, null, null);
+  const rows = (res.top20 ?? []) as any[];
+  if (!rows.length) throw new Skip("这组形状没出结果");
+  for (const row of rows) {
+    require_(
+      Number(row.costUsed) <= req.cost_limit,
+      `#${row.rank} 换位后 Cost 超上限：${row.costUsed} > ${req.cost_limit}`,
+    );
+  }
+  require_(
+    Math.abs(Number(rows[0].totalMultiplier) - 11.976) < 1e-9,
+    `top1 分数应保持 11.976，实际 ${rows[0].totalMultiplier}`,
+  );
+  console.log(`       · 上限 ${req.cost_limit}｜top1 ${Number(rows[0].totalMultiplier).toFixed(3)} / Cost ${rows[0].costUsed}｜${rows.length} 行均未超限`);
 });
 
 function playersKeyOf(ids: number[]): string {

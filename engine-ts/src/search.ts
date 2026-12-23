@@ -1806,6 +1806,9 @@ async function searchTopTeamsCore(
     for (const perm of pyPermutationSetOrder(currentSids)) {
       let candidate = buildCandidate(perm);
       candidate = optimizeTeamStages(ctx, candidate);
+      // 换位后自动冠位名额可能变少（名单成员坐到固定冠位位），原本 0 Cost 的第二礼装会被挤到主槽
+      // ⇒ teamCost 会变大；只比较分数会把超 Cost 的站位选进来。
+      if (teamCost(ctx, candidate) > req.cost_limit) continue;
       const metrics = calculateTeamMetrics(ctx, candidate);
       const [score] = scoreFromMetrics(metrics, candidate, metrics.multipliers);
       if (score > bestScore + 1e-9) {
@@ -2913,7 +2916,10 @@ async function searchTopTeamsCore(
     let candidate = cloneTeam(team, players);
     // 换位后冠位位变了 ⇒ 礼装要按新槽位结构重摆一次（否则第二个礼装会落在非冠位位置上）
     if (autoCrown) candidate = reassignFreeCraftsForCrowns(candidate);
-    return optimizeTeamStages(ctx, candidate);
+    const optimized = optimizeTeamStages(ctx, candidate);
+    // 同 optimizeFreePositions：换位可能减少冠位第二槽，原先免费的礼装改按主槽计费
+    if (teamCost(ctx, optimized) > req.cost_limit) return team;
+    return optimized;
   };
 
   if (optimizeFreePositionsEnabled()) {
