@@ -4772,6 +4772,18 @@ const App = {
       this.closeContextMenu();
       if (result && member) this.openResultInfo(result, member, target === "result-craft" ? "craft" : "servant", craftIndex || 0);
     },
+    ctxResultServantDetail() {
+      const member = this.contextMenu.member || {};
+      const sid = Number(member.servantId);
+      this.closeContextMenu();
+      if (sid && this.box[sid]) {
+        // 结果里可能是同分替补/助战，不对应原预设槽位，所以按 Box / 自由位设置（slotIndex = null）。
+        this.openServantDetail(sid, null);
+      } else {
+        const s = this.servantMap[sid];
+        alert(s ? `「${s.name}」不在你的 Box 中，无法设置` : "未找到该从者");
+      }
+    },
     toggleSimpleExclude(id) {
       const n = Number(id);
       const list = this.simpleExcludedServants;
@@ -8291,6 +8303,7 @@ const App = {
       </template>
       <template v-else-if="contextMenu.target === 'result-servant'">
         <div class="ctx-item" @click="ctxSimpleExclude">🚫 简易排除</div>
+        <div class="ctx-item" @click="ctxResultServantDetail">⚙️ 从者设置</div>
         <div class="ctx-item" @click="ctxResultInfo">ℹ️ 查看属性</div>
       </template>
       <template v-else-if="contextMenu.target === 'result-craft'">
