@@ -4729,7 +4729,6 @@ const App = {
     ctxOverlayServantDetail() {
       const sid = Number(this.contextMenu.servantId);
       this.closeContextMenu();
-      this.overlay.visible = false;
       if (sid && this.box[sid]) {
         this.openServantDetail(sid, null);
       } else {
@@ -4740,7 +4739,6 @@ const App = {
     ctxOverlayServantAttr() {
       const sid = Number(this.contextMenu.servantId);
       this.closeContextMenu();
-      this.overlay.visible = false;
       if (sid) this.openServantAttr(sid);
     },
     ctxDetail() {
@@ -8380,7 +8378,7 @@ const ClassFilterMenu = {
   name: "ClassFilterMenu",
   props: { modelValue: { type: Array, default: () => [] } },
   emits: ["update:modelValue"],
-  data() { return { open: false }; },
+  data() { return { open: false, popStyle: {} }; },
   computed: {
     selected() { return Array.isArray(this.modelValue) ? this.modelValue : []; },
     classList() { return CLASSES; },
@@ -8392,6 +8390,33 @@ const ClassFilterMenu = {
     isOn(c) { return this.selected.includes(c); },
     groupOn(g) { return CLASS_FILTER_EX_GROUPS[g].every((c) => this.selected.includes(c)); },
     setSelected(list) { this.$emit("update:modelValue", list); },
+    toggleOpen() {
+      this.open = !this.open;
+      if (!this.open) { this.popStyle = {}; return; }
+      this.$nextTick(() => this.positionPopover());
+    },
+    // 浮层固定到视口，避免被弹窗的滚动容器裁掉；上下放不下时翻到按钮上方，左右夹进窗口。
+    positionPopover() {
+      if (!this.open) return;
+      const trigger = this.$refs.trigger;
+      const pop = this.$refs.popover;
+      if (!trigger || !pop) return;
+      const r = trigger.getBoundingClientRect();
+      const edge = 8;
+      const gap = 6;
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const left = Math.min(Math.max(edge, r.left), Math.max(edge, vw - pop.offsetWidth - edge));
+      let top = r.bottom + gap;
+      if (top + pop.offsetHeight > vh - edge) {
+        const above = r.top - gap - pop.offsetHeight;
+        top = above >= edge ? above : Math.max(edge, vh - pop.offsetHeight - edge);
+      }
+      const next = { left: left + "px", top: top + "px" };
+      if (this.popStyle.left !== next.left || this.popStyle.top !== next.top) this.popStyle = next;
+    },
+    onViewportChange() { if (this.open) this.positionPopover(); },
+    close() { this.open = false; this.popStyle = {}; },
     clearClasses() { this.setSelected([]); },
     toggleClass(c) {
       const set = new Set(this.selected);
@@ -8405,24 +8430,34 @@ const ClassFilterMenu = {
       else group.forEach((c) => set.add(c));
       this.setSelected(CLASSES.filter((x) => set.has(x)));
     },
-    onDocClick(e) { if (this.open && this.$el && !this.$el.contains(e.target)) this.open = false; },
-    onDocKeydown(e) { if (e.key === "Escape") this.open = false; },
+    onDocClick(e) { if (this.open && this.$el && !this.$el.contains(e.target)) this.close(); },
+    // 右键（contextmenu）前先由 pointerdown 收起浮层，再打开从者右键菜单。
+    onDocPointerDown(e) { if (this.open && this.$el && !this.$el.contains(e.target)) this.close(); },
+    onDocKeydown(e) { if (e.key === "Escape") this.close(); },
   },
   mounted() {
     document.addEventListener("click", this.onDocClick);
+    document.addEventListener("pointerdown", this.onDocPointerDown);
     document.addEventListener("keydown", this.onDocKeydown);
+    window.addEventListener("resize", this.onViewportChange);
+    document.addEventListener("scroll", this.onViewportChange, true);
   },
+  // 选择职阶后候选列表会变长/变短，弹窗本身重新居中 ⇒ 按钮会移动，浮层要跟着重新定位。
+  updated() { if (this.open) this.positionPopover(); },
   beforeUnmount() {
     document.removeEventListener("click", this.onDocClick);
+    document.removeEventListener("pointerdown", this.onDocPointerDown);
     document.removeEventListener("keydown", this.onDocKeydown);
+    window.removeEventListener("resize", this.onViewportChange);
+    document.removeEventListener("scroll", this.onViewportChange, true);
   },
   template: `
     <div class="class-filter">
-      <button type="button" class="class-filter-trigger" :aria-expanded="open ? 'true' : 'false'" aria-haspopup="true" @click="open = !open">
+      <button ref="trigger" type="button" class="class-filter-trigger" :aria-expanded="open ? 'true' : 'false'" aria-haspopup="true" @click="toggleOpen">
         <span>{{ label }}</span>
         <span class="class-filter-caret" aria-hidden="true"></span>
       </button>
-      <div v-if="open" class="class-filter-popover">
+      <div v-if="open" ref="popover" class="class-filter-popover" :style="popStyle">
         <div class="class-filter-grid">
           <button type="button" class="class-filter-icon" :aria-pressed="allOn ? 'true' : 'false'" aria-label="全部职阶" @click="clearClasses">
             <img :src="iconSrc('all', allOn)" alt="" />
