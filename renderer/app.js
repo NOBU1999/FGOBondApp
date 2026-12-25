@@ -1421,6 +1421,9 @@ const App = {
       };
       const support = act(alt && alt.supportCraftId, "support") + act(alt && alt.supportSecondCraftId, "support");
       const universal = typeof BondMath === "undefined" ? 0 : BondMath.universalBonus(effectCrafts);
+      const supportInFront = (displayedTeam || []).some(
+        (m) => m && m.isSupport && ["front_left", "front_middle", "front_right"].includes(String(m.position || "")),
+      );
       let maxBondCount = 0;
       (displayedTeam || []).forEach((m) => {
         if (!m || m.isSupport) return;
@@ -1432,7 +1435,11 @@ const App = {
         traitCrafts: effectCrafts.filter((c) => (c.bonusType || c.bonus_type) === "trait"),
         universal,
         support,
+        supportInFront,
         activity: Number(d.activityBonus || 0),
+        // 引擎 evaluateTeam 的 bonusDetail.auraBonus / mainStoryBondBonus 已经是全队口径（与站在哪无关）。
+        aura: Number(d.auraBonus || 0),
+        mainStory: Number(d.mainStoryBondBonus || 0),
         maxBondCount,
         baseBond: Number((result && result.baseBond) || 0),
       };
@@ -1452,12 +1459,14 @@ const App = {
       const flat = BondMath.flatBonus(traits, ctxInfo.effectCrafts);
       const b = (this.box && this.box[sid]) || {};
       const flags = this.bondFlagsFor(b);
-      const frontline = BondMath.frontlineBonus(member.position);
+      const frontline = BondMath.frontlineBonus(member.position, !!ctxInfo.supportInFront);
       const maxBondBonus = 0.25 * Number(ctxInfo.maxBondCount || 0);
       // ⚠️ Box 里存的是**百分数**（界面上写「20%」就是 20），而 bonusDetail 与 BondMath 一律用**小数**（0.2）。
       // 这里漏了 /100 会让「同分替补换上来的人」显示成 21.00x（2026-10-25 用户报的预设就是这一条）。
-      const aura = Number(b.auraBonus || 0) / 100;
+      // 光环按引擎口径用全队合计（ctxInfo.aura）；旧的直接调用没有给 ctxInfo.aura 时退回个人值。
+      const aura = ctxInfo.aura !== undefined ? Number(ctxInfo.aura) : Number(b.auraBonus || 0) / 100;
       const personal = Number(b.personalBonus || 0) / 100;
+      const mainStory = Number(ctxInfo.mainStory || 0);
       let multiplier = BondMath.memberMultiplier({
         frontline,
         universal: ctxInfo.universal,
@@ -1467,6 +1476,7 @@ const App = {
         activity: ctxInfo.activity,
         aura,
         personal,
+        mainStory,
       });
       // 满绊但没开「自身参与收益」⇒ 该位倍率记 0（引擎原样）
       if (flags.maxBond && !flags.switch2) multiplier = 0;
@@ -1483,7 +1493,7 @@ const App = {
           auraBonus: aura,
           personalBonus: personal,
           totalMultiplier: multiplier,
-          bondPoints: BondMath.bondPoints(multiplier, ctxInfo.baseBond, flat),
+          bondPoints: BondMath.bondPoints(multiplier, ctxInfo.baseBond, flat, frontline),
           recomputed: true,
         },
       };

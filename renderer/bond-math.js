@@ -7,8 +7,8 @@
  * 逐位对拍（探针 `.temp/probe-bond-math-parity.cjs`），也能被渲染层与测试共用一份。
  *
  * 口径与引擎的 calculator 一致：
- *   multiplier = (1 + 前排系数) × (1 + 通用 + 助战 + 特性 + 满绊25%×人数 + 活动 + 光环 + 个人)
- *   bondPoints = multiplier × 基础牵绊 + 固定值
+ *   multiplier = (1 + 前排系数) × (1 + 通用 + 助战 + 特性 + 满绊25%×人数 + 活动 + 光环 + 个人 + 主线加成)
+ *   bondPoints = floor(floor(基础 × (1+前排)) × multiplier/(1+前排)) + floor(固定值)（与引擎 gameBondPoints 同口径）
  *   满绊且"自身参与收益"关闭（maxBond && !switch2）⇒ 该位倍率直接记 0
  *   形态选择（_stage_target_for）：特性收益最大 → 平手优先再临阶段取更高 → 只有再临达不到才用灵衣
  */
@@ -159,15 +159,14 @@
     return bestCostume.length ? bestCostume[0] : null;
   }
 
-  /** 前排系数（与引擎 frontline_bonus 一致：前排 +20%，助战在前排时后排也算？） */
+  /** 前排系数：与引擎 frontlineBonus 一致（前排 +20%；助战在前排时全队额外 +4%）。 */
   function frontlineBonus(position, supportInFront) {
-    // 引擎：front_left/front_middle/front_right 得 0.2；其余 0。
-    // supportInFront 参数保留（引擎里只影响"前排是否含助战"的判定，位置本身决定加成）。
-    void supportInFront;
-    return FRONT.has(String(position || "")) ? 0.2 : 0;
+    let bonus = supportInFront === true || Number(supportInFront) === 1 ? 0.04 : 0;
+    if (FRONT.has(String(position || ""))) bonus += 0.2;
+    return bonus;
   }
 
-  /** 个人倍率：与引擎 calculate_member_multiplier 同构 */
+  /** 个人倍率：与引擎 calculateMemberMultiplier 同构 */
   function memberMultiplier(o) {
     const front = Number(o.frontline || 0);
     const inner =
@@ -177,16 +176,20 @@
       Number(o.maxBond || 0) +
       Number(o.activity || 0) +
       Number(o.aura || 0) +
-      Number(o.personal || 0);
+      Number(o.personal || 0) +
+      Number(o.mainStory || 0);
     return (1 + front) * (1 + inner);
   }
 
-  /** 牵绊点数：与引擎一致（multiplier × 基础 + 固定值；都为 0 时记 0） */
-  function bondPoints(multiplier, baseBond, flat) {
+  /** 牵绊点数：与引擎 gameBondPoints 一致（先算前排基础、逐位下取整；都为 0 时记 0）。 */
+  function bondPoints(multiplier, baseBond, flat, frontline) {
     const base = Number(baseBond || 0);
     const f = Number(flat || 0);
     if (!base && !f) return 0;
-    return Math.round((Number(multiplier) * base + f) * 100) / 100;
+    const front = Number(frontline || 0);
+    const baseAfterFront = Math.floor(base * (1 + front) + 1e-9);
+    const rest = Number(multiplier) / (1 + front);
+    return Math.floor(baseAfterFront * rest + 1e-9) + Math.floor(f + 1e-9);
   }
 
   global.BondMath = {
