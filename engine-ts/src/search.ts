@@ -1085,6 +1085,22 @@ export function craftMultisetKey(item: any): string {
   return crafts.sort((a, b) => a - b).join(",");
 }
 
+/**
+ * 同分严格口径：总倍率相同还不够。预计总牵绊按每位逐位下取整（见 gameBondPoints），
+ * 总倍率一样但人员分布不同的两支队伍可能差 1 点；界面上两者都展示，必须都相同才叫“分数完全相同”。
+ */
+export function sameScoreMetricsEqual(a: any, b: any): boolean {
+  const da = Number(a?.totalMultiplier ?? 0) - Number(b?.totalMultiplier ?? 0);
+  const dp = Number(a?.totalBondPoints ?? 0) - Number(b?.totalBondPoints ?? 0);
+  return Math.abs(da) <= 1e-9 && Math.abs(dp) <= 1e-9;
+}
+
+/** 合并“同分 + 礼装一模一样”的同分行时的分组键：倍率、预计总牵绊、礼装多重集都必须相同。 */
+export function sameScoreGroupKey(item: any): string {
+  const points = Number(item?.totalBondPoints ?? 0);
+  return `${pyRound(Number(item?.totalMultiplier ?? 0), 9)}#${points}#${craftMultisetKey(item)}`;
+}
+
 interface AltSlot {
   position: string;
   servantId: number;
@@ -3052,7 +3068,7 @@ async function searchTopTeamsCore(
     if (slotOrderRef.length === 0) {
       slotOrderRef = (item.team ?? []).filter((m: any) => !m.isSupport).map((m: any) => m.position);
     }
-    const key = `${pyRound(Number(item.totalMultiplier ?? 0), 9)}#${craftMultisetKey(item)}`;
+    const key = sameScoreGroupKey(item);
     const head = headByKey.get(key);
     if (head === undefined) {
       headByKey.set(key, item);
@@ -3192,7 +3208,6 @@ async function searchTopTeamsCore(
     for (const item of mergedItems) {
       const alts: any[] = Array.isArray(item.sameScoreTeams) ? item.sameScoreTeams : [];
       if (!alts.length) continue;
-      const targetScore = Number(item.totalMultiplier ?? 0);
       const headSidByPos = new Map<string, number>(
         (item.team ?? []).filter((m: any) => !m.isSupport).map((m: any) => [m.position, Number(m.servantId)]),
       );
@@ -3235,7 +3250,7 @@ async function searchTopTeamsCore(
         // 同分替补已按「原位换人」生成，礼装与冠位也按原位配好；不能再整体自由换位
         // （固定冠位位上的第二礼装属于那个位置，连人带礼装搬走会把第二礼装搬到非冠位格）。
         const evaluated = evaluateTeam(ctx, team);
-        if (Math.abs(Number(evaluated.totalMultiplier) - targetScore) > 1e-9) continue;
+        if (!sameScoreMetricsEqual(item, evaluated)) continue;
         // 换位/重排礼装也可能改 Cost：同分必须同时是合法队伍（最终再兜一次上限）。
         const altCostUsed = Number(evaluated.costUsed ?? 0);
         if (altCostUsed > req.cost_limit) continue;

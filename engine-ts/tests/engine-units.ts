@@ -34,6 +34,8 @@ import {
   defaultTripRecheckCount,
   relaxedScoreUpperBound as relaxedScoreUpperBoundRef,
   rememberTeamKey,
+  sameScoreMetricsEqual,
+  sameScoreGroupKey,
   sameScoreTeamAlternatives,
   type SearchHooks,
 } from "../src/search.ts";
@@ -1201,6 +1203,20 @@ check(
   require_(t114 === 2 && hasRomulus(g114), `上限 114 应刚好包含罗穆路斯，实际 total=${t114}`);
   require_(t113 === 1 && !hasRomulus(g113), `上限 113 应剔除罗穆路斯，实际 total=${t113}`);
   console.log(`       · 上限 117/114 含罗穆路斯；上限 113 剔除（同分组合 ${t117}/${t114}/${t113}）`);
+});
+
+check(
+  "same_score_requires_bond_points",
+  "同分必须同时比较总倍率与预计总牵绊；总倍率相同但逐位取整后点数不同的，不算同分，也不能合并成同组",
+)(() => {
+  const team = [{ craftId: 101, secondCraftId: null }, { craftId: 202, secondCraftId: null }];
+  const a = { totalMultiplier: 9.16, totalBondPoints: 49789, team };
+  const b = { totalMultiplier: 9.16, totalBondPoints: 49788, team };
+  const c = { totalMultiplier: 9.16, totalBondPoints: 49789, team };
+  require_(sameScoreMetricsEqual(a, c), "倍率与预计总牵绊相同的两条应判为同分");
+  require_(!sameScoreMetricsEqual(a, b), "总倍率一样但预计总牵绊差 1 点，仍被当成同分");
+  require_(sameScoreGroupKey(a) !== sameScoreGroupKey(b), "总牵绊不同却得到相同合并键");
+  require_(sameScoreGroupKey(a) === sameScoreGroupKey(c), "完全同分同礼装的两条应可合并");
 });
 
 function playersKeyOf(ids: number[]): string {
