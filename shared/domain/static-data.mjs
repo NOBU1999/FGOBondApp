@@ -8,13 +8,34 @@
  * 表结构由引擎侧负责，这里只读不写。
  */
 
+/** 每级牵绊所需点数在静态库里是 JSON 数组（下标=当前等级）；缺失或损坏时按无数据处理。 */
+function parseBondGrowth(raw) {
+  if (Array.isArray(raw)) return raw.map(Number);
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const growth = JSON.parse(raw);
+    return Array.isArray(growth) ? growth.map(Number) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 export function createStaticDataDomain({ sql }) {
   function listServants(region) {
     // 剔除 collection_no<=0 的非常规/未实装/重复从者（如未来实装角色），
     // 避免在 Box/排除/选择界面显示 0 号条目。
-    const rows = sql.all(
-      "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type FROM servants WHERE collection_no > 0 ORDER BY collection_no"
-    );
+    let rows;
+    try {
+      rows = sql.all(
+        "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type, bond_growth AS bondGrowth FROM servants WHERE collection_no > 0 ORDER BY collection_no"
+      );
+    } catch (err) {
+      // 0.4.3 之前建的临时/老库没有 bond_growth；退回原查询，其余界面照常可用。
+      if (!/no such column: bond_growth/i.test(String((err && err.message) || err))) throw err;
+      rows = sql.all(
+        "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type FROM servants WHERE collection_no > 0 ORDER BY collection_no"
+      );
+    }
     // 简中服模式只展示简中服已实装的灵衣
     const costumeTable = region === "cn" ? "servant_costume_traits_cn" : "servant_costume_traits";
     const costumeRows = sql.all(
@@ -27,6 +48,7 @@ export function createStaticDataDomain({ sql }) {
     }
     for (const r of rows) {
       r.costumes = costumeMap[r.id] || [];
+      r.bondGrowth = parseBondGrowth(r.bondGrowth);
     }
     return rows;
   }
@@ -39,10 +61,21 @@ export function createStaticDataDomain({ sql }) {
   }
 
   function getServant(servantId) {
-    return sql.get(
-      "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type FROM servants WHERE id = ?",
-      [servantId]
-    );
+    let row;
+    try {
+      row = sql.get(
+        "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type, bond_growth AS bondGrowth FROM servants WHERE id = ?",
+        [servantId]
+      );
+    } catch (err) {
+      if (!/no such column: bond_growth/i.test(String((err && err.message) || err))) throw err;
+      row = sql.get(
+        "SELECT id, collection_no AS collectionNo, name, class, cost, rarity, atk_max AS atkMax, hp_max AS hpMax, type FROM servants WHERE id = ?",
+        [servantId]
+      );
+    }
+    if (row) row.bondGrowth = parseBondGrowth(row.bondGrowth);
+    return row;
   }
 
   /**
@@ -166,8 +199,20 @@ export function createStaticDataDomain({ sql }) {
       if (!costumeMap[r.servantId]) costumeMap[r.servantId] = [];
       costumeMap[r.servantId].push(r.costumeId);
     }
+    // 柱子战冻结快照不含羁绊成长数据；每级所需点数与战斗数值无关，按从者 id 从主表补上。
+    let growthById = new Map();
+    try {
+      growthById = new Map(
+        sql
+          .all("SELECT id, bond_growth AS bondGrowth FROM servants WHERE bond_growth IS NOT NULL")
+          .map((g) => [Number(g.id), parseBondGrowth(g.bondGrowth)])
+      );
+    } catch (_) {
+      /* 老库没有 bond_growth：不显示升到 10 级的场次，其余功能不受影响 */
+    }
     for (const r of rows) {
       r.costumes = costumeMap[r.id] || [];
+      r.bondGrowth = growthById.get(Number(r.id)) || null;
     }
     return rows;
   }

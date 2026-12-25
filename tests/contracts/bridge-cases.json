@@ -907,6 +907,14 @@
         {
           "path": "result.name",
           "matches": ".+"
+        },
+        {
+          "path": "result.bondGrowth.length",
+          "gte": 16
+        },
+        {
+          "path": "result.bondGrowth[0]",
+          "gte": 1
         }
       ]
     },

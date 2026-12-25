@@ -159,9 +159,10 @@ export function createBoxDomain({ sql, accounts, codec }) {
       const growth = bondGrowthById.get(sid);
       const friendship = Number((colRec && colRec.friendship) || 0);
       // 抓包里的 friendship 是“当前等级内已获得的牵绊点数”，下一级所需量 = growth[当前等级]。
+      // 0 级也按同样规则记录到 1 级的剩余点数（供“升到 10 级还差几把”累计）。
       // 只存“还差多少点”；到上限（或数据不足）时留空，界面按“等级=上限”自动显示 0。
       let bondRemain = null;
-      if (bondRank > 0 && !isAtBondLimit && growth && growth[bondRank] !== undefined) {
+      if (!isAtBondLimit && growth && growth[bondRank] !== undefined) {
         const need = Number(growth[bondRank]);
         if (Number.isFinite(need)) bondRemain = Math.max(0, Math.floor(need - friendship));
       }

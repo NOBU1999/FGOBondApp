@@ -3983,7 +3983,41 @@ const App = {
       }
       this.persistBox();
     },
-    /** 结果加成栏的「距离牵绊升级还差多少把」；不满足条件返回 null */
+    /** 某从者每级牵绊所需点数（下标=当前等级；静态数据随从者列表下发） */
+    bondGrowthOf(id) {
+      const s = this.servantMap && this.servantMap[id];
+      let growth = s && s.bondGrowth;
+      if (typeof growth === "string") {
+        try {
+          growth = JSON.parse(growth);
+        } catch (_) {
+          return null;
+        }
+      }
+      return Array.isArray(growth) ? growth : null;
+    },
+    /** 距离升到 10 级牵绊还差多少点；10 级以下且上限允许时，当前等级剩余 + 后续各级需求 */
+    bondRemainToTenPoints(id) {
+      const b = this.box && this.box[id];
+      if (!b) return null;
+      const rank = Number(b.bondRank || 0);
+      const max = Number(b.bondMaxRank || 0);
+      if (!(rank >= 0 && rank < 10)) return null;
+      if (max > 0 && max < 10) return null;
+      const growth = this.bondGrowthOf(id);
+      if (!growth || growth.length <= 9) return null;
+      const raw = b.bondRemain;
+      if (raw === null || raw === undefined || raw === "") return null;
+      let total = Number(raw);
+      if (!Number.isFinite(total) || total < 0) return null;
+      for (let level = rank + 1; level <= 9; level++) {
+        const need = Number(growth[level]);
+        if (!Number.isFinite(need) || need <= 0) return null;
+        total += need;
+      }
+      return total;
+    },
+    /** 结果加成栏的「还差多少把」；不满足条件返回 null */
     bondRemainRuns(r, m) {
       if (!this.resultSettings || this.resultSettings.showBondRemainBattles === false) return null;
       if (!m || m.isSupport || !m.bonusDetail) return null;
@@ -3995,11 +4029,22 @@ const App = {
       const rank = Number(b.bondRank || 0);
       const max = Number(b.bondMaxRank || 0);
       if (rank > 0 && max > 0 && rank >= max) return null;
-      const remain = b.bondRemain;
-      if (remain === null || remain === undefined || remain === "") return null;
-      const n = Number(remain);
-      if (!(n > 0)) return null;
-      return Math.ceil(n / points);
+      let remain = this.bondRemainToTenPoints(m.servantId);
+      if (remain === null) {
+        const raw = b.bondRemain;
+        if (raw === null || raw === undefined || raw === "") return null;
+        remain = Number(raw);
+        if (!(remain > 0)) return null;
+      }
+      if (!(remain > 0)) return null;
+      return Math.ceil(remain / points);
+    },
+    /** 结果加成栏里「还差 N 把」的整句（10 级以下累计到 10 级，其余仍到下一级） */
+    bondRemainText(r, m) {
+      const runs = this.bondRemainRuns(r, m);
+      if (runs === null) return "";
+      const toTen = this.bondRemainToTenPoints(m.servantId) !== null;
+      return (toTen ? "升到 10 级牵绊还差 " : "距离牵绊升级还差 ") + runs + " 把";
     },
     toggleSwitch2(id) {
       this.box[id].switch2 = !this.box[id].switch2;
@@ -7204,7 +7249,7 @@ const App = {
                     <template v-if="!m.isSupport && m.bonusDetail">
                       <div style="font-weight:700;color:var(--ok)">x{{ m.bonusDetail.totalMultiplier.toFixed(3) }}</div>
                       <div v-if="showsBondPoints(r)" class="text-muted">≈{{ formatBondNumber(m.bonusDetail.bondPoints) }} 绊</div>
-                      <div v-if="bondRemainRuns(r, m) !== null" class="text-muted">距离牵绊升级还差 {{ bondRemainRuns(r, m) }} 把</div>
+                      <div v-if="bondRemainText(r, m)" class="text-muted">{{ bondRemainText(r, m) }}</div>
                     </template>
                   </td>
                 </tr>
@@ -7893,6 +7938,7 @@ const App = {
               :value="bondRemainInputValue(servantDetail.servantId)"
               :disabled="bondRemainLocked(servantDetail.servantId)"
               @change="setBondRemain(servantDetail.servantId, $event.target.value)" />
+            <div class="text-muted" style="margin-top:2px">抓包导入会自动填入到下一级的剩余点数；10 级以下的结果会累计显示升到 10 级还差几把。</div>
           </div>
           <div v-if="bondFlagsAuto(servantDetail.servantId)" class="text-muted" style="margin:4px 0 2px"
                title="Lv ≥ 15 ⇒ 给全队 25%；未达上限 ⇒ 自身照常计收益。想手勾请把等级填 0">
@@ -8095,7 +8141,7 @@ const App = {
             <input type="checkbox" v-model="resultSettings.ignoreMaxBond" @change="persistResultSettings" />
             <span>把 Box 里全部从者视为「非满绊」</span>
           </label>
-          <label class="settings-row" title="开启后在从者设置里显示「距离牵绊升级还剩多少牵绊点数」输入框，并在结果详情的个人倍率栏中显示「距离牵绊升级还差几把」。">
+          <label class="settings-row" title="开启后在从者设置里显示「距离牵绊升级还剩多少牵绊点数」输入框，并在结果详情的个人倍率栏中显示所需场次：10 级以下显示升到 10 级还差几把，10 级及以上显示距离下一级升级还差几把。">
             <input type="checkbox" v-model="resultSettings.showBondRemainBattles" @change="persistResultSettings" />
             <span>显示牵绊升级剩余点数与所需场次</span>
           </label>
