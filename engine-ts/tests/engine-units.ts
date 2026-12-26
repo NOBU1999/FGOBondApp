@@ -1219,6 +1219,33 @@ check(
   require_(sameScoreGroupKey(a) === sameScoreGroupKey(c), "完全同分同礼装的两条应可合并");
 });
 
+check(
+  "excluded_neighborhood_seed_beam",
+  "排除 301000 后，深入档仍能走到不含被排除从者的 11.2 / 60882，且原简易排除看到的同分阵容仍在列表里",
+  { needsCtx: true },
+)(async () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "exclusion-neighborhood-seed.request.json.gz");
+  if (!fs.existsSync(fixture)) throw new Skip("缺少排除邻域回归夹具");
+  const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(fixture)).toString("utf8"));
+  const req = parseRequest(raw);
+  const dbPath = DB_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+  if (!dbPath) throw new Skip("本地没有 db/game.db");
+  const ctx = await loadContext(dbPath, "jp", true);
+  const res = await searchTopTeams(ctx, req, null, null);
+  const rows = (res.top20 ?? []) as any[];
+  if (!rows.length) throw new Skip("排除邻域回归请求没出结果");
+  const top = rows[0];
+  require_(!rows.some((row) => (row.team ?? []).some((m: any) => Number(m.servantId) === 301000)), "排除的 301000 出现在结果里");
+  require_(Number(top.totalMultiplier) >= 11.2 - 1e-9, `排除后 top1 倍率应至少 11.2，实际 ${top.totalMultiplier}`);
+  require_(Number(top.totalBondPoints) >= 60882 - 1e-9, `排除后 top1 总牵绊应至少 60882，实际 ${top.totalBondPoints}`);
+  const altKey = "201600,300500,602900,603700,702200";
+  const hasFeedbackAlt = (top.sameScoreTeams ?? []).some(
+    (alt: any) => [...(alt.servantIds ?? [])].map(Number).sort((a: number, b: number) => a - b).join(",") === altKey,
+  );
+  require_(hasFeedbackAlt, "简易排除时看到的 11.2 阵容没有出现在同分替补里");
+  console.log(`       · 排除后 top1 ${Number(top.totalMultiplier).toFixed(3)} / ${top.totalBondPoints} / Cost ${top.costUsed}｜同分替补 ${(top.sameScoreTeams ?? []).length}`);
+});
+
 function playersKeyOf(ids: number[]): string {
   return [...new Set(ids)].sort((a, b) => a - b).join(",");
 }

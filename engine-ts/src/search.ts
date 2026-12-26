@@ -2678,7 +2678,8 @@ async function searchTopTeamsCore(
         .sort((a, b) =>
           rankKeyGreater(a.rank_key, b.rank_key) ? -1 : rankKeyGreater(b.rank_key, a.rank_key) ? 1 : 0,
         )
-        .slice(0, 20)
+        // 排除后，新出的同分簇可能占满前 20，把还能 1-换到更优解的种子挤出去；deep 档多保留一些。
+        .slice(0, neighborhood === "deep" && req.excluded_servant_ids.size > 0 ? 30 : 20)
         .filter((e) => e.servant_set.length > 0);
       if (seeds.length === 0) break;
 
