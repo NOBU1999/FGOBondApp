@@ -1886,9 +1886,9 @@ async function searchTopTeamsCore(
     const freeSlots = bpT.player_craft_slots.filter((cs) => cs.fixed_craft_id === null);
     if (freeSlots.length === 0) return team;
 
-    const buildWith = (position: string, index: number, cid: number): TeamConfig => {
+    const buildWith = (base: TeamConfig, position: string, index: number, cid: number): TeamConfig => {
       const players: PlacedMember[] = [];
-      for (const p of team.players) {
+      for (const p of base.players) {
         if (p.position === position) {
           const c = clonePlayer(p);
           if (index === 0) c.craft_id = cid;
@@ -1898,7 +1898,7 @@ async function searchTopTeamsCore(
           players.push(clonePlayer(p));
         }
       }
-      return cloneTeam(team, players);
+      return cloneTeam(base, players);
     };
 
     let bestTeam = team;
@@ -1927,7 +1927,10 @@ async function searchTopTeamsCore(
             const newCost = baseCost - oldCost + craft.cost;
             if (newCost > req.cost_limit && newCost > baseCost) continue;
           }
-          const candidate = optimizeTeamStages(ctx, buildWith(cs.position, cs.index, cid));
+          // 候选必须从当前最优队改一格：`used` 就是按它统计的。若仍从最初传入的 team 复制，
+          // 前面接受过的换装会把某张不可重复礼装拿走，used 归零后这里又能把它换到另一格，
+          // 而复制源里那张还在 ⇒ 同一张礼装在同队出现两次。
+          const candidate = optimizeTeamStages(ctx, buildWith(bestTeam, cs.position, cs.index, cid));
           const m = calculateTeamMetrics(ctx, candidate);
           const [score] = scoreFromMetrics(m, candidate, m.multipliers);
           if (score > bestScore + 1e-9) {

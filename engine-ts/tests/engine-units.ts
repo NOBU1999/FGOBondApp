@@ -21,7 +21,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { costOverridesOf, loadContext, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
+import { costOverridesOf, loadContext, loadContextFromSnapshot, withCustomCrafts, withServantCostOverrides } from "../src/calculator.ts";
 import { parseRequest } from "../src/models.ts";
 import type { CalculationRequest } from "../src/models.ts";
 import { searchTopTeams } from "../src/search.ts";
@@ -1017,6 +1017,21 @@ check(
       Number(row.costUsed) <= base.costLimit,
       `#${row.rank} 自动冠位换位后 Cost 超上限：${row.costUsed} > ${base.costLimit}`,
     );
+    // 礼装 1-换必须从当前最优队改一格，不能退回最初的队伍复制：那会让同一张不可重复礼装
+    // 在换走之后又被放回另一格，整队同一张出现两次（2026-12-27 反馈）。
+    const repIds = repeatableCraftIds(ctx);
+    const craftCount = new Map<number, number>();
+    for (const m of row.team ?? []) {
+      if (m.isSupport) continue;
+      for (const cid of [m.craftId, m.secondCraftId]) {
+        if (cid !== null && cid !== undefined) craftCount.set(cid, (craftCount.get(cid) ?? 0) + 1);
+      }
+    }
+    const dupCids = [...craftCount].filter(([cid, n]) => n > 1 && !repIds.has(cid));
+    require_(
+      dupCids.length === 0,
+      `#${row.rank} 同队重复使用了不可重复礼装：${JSON.stringify(dupCids)}`,
+    );
   }
   if (!off.length || !on.length) throw new Skip("搜索没出结果（预算太小）");
   const rosterSet = new Set(roster.map(Number));
@@ -1244,6 +1259,39 @@ check(
   );
   require_(hasFeedbackAlt, "简易排除时看到的 11.2 阵容没有出现在同分替补里");
   console.log(`       · 排除后 top1 ${Number(top.totalMultiplier).toFixed(3)} / ${top.totalBondPoints} / Cost ${top.costUsed}｜同分替补 ${(top.sameScoreTeams ?? []).length}`);
+});
+
+check(
+  "autocrown_craft_local_search_no_duplicate",
+  "自动冠位换位后的礼装 1-换必须从当前最优队改一格：不得把同队已拿走的不可重复礼装又放回另一格",
+  {},
+)(async () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "autocrown-craft-local-search.request.json.gz");
+  if (!fs.existsSync(fixture)) throw new Skip("缺少自动冠位礼装 1-换回归夹具");
+  const loaded = JSON.parse(zlib.gunzipSync(fs.readFileSync(fixture)).toString("utf8"));
+  const req = parseRequest(loaded.request);
+  const ctx = withServantCostOverrides(loadContextFromSnapshot(loaded.snapshot), costOverridesOf(req.box));
+  const repIds = repeatableCraftIds(ctx);
+  const res = await searchTopTeams(ctx, req, null, null);
+  const rows = (res.top20 ?? []) as any[];
+  if (!rows.length) throw new Skip("自动冠位礼装 1-换回归请求没出结果");
+  for (const row of rows) {
+    const count = new Map<number, number>();
+    for (const m of row.team ?? []) {
+      if (m.isSupport) continue;
+      for (const cid of [m.craftId, m.secondCraftId]) {
+        if (cid === null || cid === undefined) continue;
+        count.set(cid, (count.get(cid) ?? 0) + 1);
+      }
+    }
+    const dup = [...count].filter(([cid, n]) => {
+      const lim = req.generic_craft_limits ? req.generic_craft_limits.get(cid) : undefined;
+      const cap = lim !== undefined ? lim : repIds.has(cid) ? Number.POSITIVE_INFINITY : 1;
+      return n > cap;
+    });
+    require_(dup.length === 0, `#${row.rank} 同队重复使用了超上限的礼装：${JSON.stringify(dup)}`);
+  }
+  console.log(`       · 回放 ${rows.length} 行，礼装逐行去重检查通过；top1 ${Number(rows[0].totalMultiplier).toFixed(3)} / Cost ${rows[0].costUsed}`);
 });
 
 function playersKeyOf(ids: number[]): string {
