@@ -1230,7 +1230,7 @@ check(
   const req = parseRequest(raw);
   const dbPath = DB_CANDIDATES.find((candidate) => fs.existsSync(candidate));
   if (!dbPath) throw new Skip("本地没有 db/game.db");
-  const ctx = await loadContext(dbPath, "jp", true);
+  const ctx = withServantCostOverrides(await loadContext(dbPath, "jp", true), costOverridesOf(req.box));
   const res = await searchTopTeams(ctx, req, null, null);
   const rows = (res.top20 ?? []) as any[];
   if (!rows.length) throw new Skip("排除邻域回归请求没出结果");
