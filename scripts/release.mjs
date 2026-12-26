@@ -48,6 +48,8 @@ const APP_DIR = path.join(RELEASE_DIR, "MyFGOApp");
 const RUNS_DIR = path.join(ROOT, ".temp", "release-runs");
 loadLocalEnv();
 const SEVEN_ZIP = process.env.SEVEN_ZIP || "C:/Program Files/7-Zip/7z.exe";
+// 同一把 Android 发布签名证书的 SHA-256 指纹；指纹变了就不能当成正常升级包发布。
+const EXPECTED_ANDROID_CERT_SHA256 = "71c62c597afd0d8a0d9f93bee039723b15347e69c3f2f5e8f275491d92d22636";
 const STAGE_ORDER = ["preflight", "tests", "bump", "backup", "notes", "build", "verify", "restore"];
 const STAGE_LABEL = {
   preflight: "检查状态与输入",
@@ -56,7 +58,7 @@ const STAGE_LABEL = {
   backup: "备份测试库 / 移出 asar 备份",
   notes: "放入发布说明与动态文案",
   build: "build_all 出包（APK + 7z + zip）",
-  verify: "核验产物（隐私 / 哈希 / 版本 / 引擎同源）",
+  verify: "核验产物（隐私 / 哈希 / 版本 / 共享层 / 签名）",
   restore: "回填测试目录个人库",
 };
 
@@ -250,6 +252,8 @@ function toolchainProblems() {
   const out = [];
   if (!toolchain.resolveJavaHome({ required: false })) out.push("找不到 JDK 21（JAVA_HOME）");
   if (!toolchain.resolveAndroidHome()) out.push("找不到 Android SDK（ANDROID_HOME）");
+  if (!findBuildTool("aapt2")) out.push("找不到 Android SDK build-tools 的 aapt2");
+  if (!findBuildTool("apksigner")) out.push("找不到 Android SDK build-tools 的 apksigner");
   if (!fs.existsSync(SEVEN_ZIP)) out.push(`找不到 7-Zip：${SEVEN_ZIP}`);
   return out;
 }
@@ -411,6 +415,103 @@ function sevenExtract(archive, inside, outDir) {
   return path.join(outDir, path.basename(inside));
 }
 
+function listArchiveEntries(archive) {
+  const text = capture(SEVEN_ZIP, ["l", "-slt", "-sccUTF-8", archive]);
+  const marker = text.indexOf("\n----------");
+  if (marker < 0) throw new Error(`7z 列表格式异常：${archive}`);
+  return text
+    .slice(marker + 1)
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("Path = "))
+    .map((line) => line.slice("Path = ".length).trim().replace(/\\/g, "/"));
+}
+
+/** 发往用户的包内绝不能出现的个人 / 开发文件。 */
+function isForbiddenArchiveEntry(entry) {
+  const p = String(entry).replace(/\\/g, "/");
+  return (
+    /(^|\/)fgo_data\.db(?:$|[.-])/i.test(p) ||
+    /(^|\/)backup(\/|$)/i.test(p) ||
+    /(^|\/)app\.asar\.bak-/i.test(p) ||
+    /\.log$/i.test(p) ||
+    /\.md$/i.test(p)
+  );
+}
+
+function assertArchiveEntriesClean(archive, label) {
+  const entries = listArchiveEntries(archive);
+  if (!entries.length) throw new Error(`${label} 归档没有可读条目，无法核验`);
+  const bad = entries.filter(isForbiddenArchiveEntry);
+  if (bad.length) throw new Error(`${label} 出现个人数据或开发文件：${bad.slice(0, 5).join(", ")}`);
+  return entries.length;
+}
+
+function listFilesUnder(rootDir, suffix) {
+  const out = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith(suffix)) out.push(path.relative(rootDir, full).replace(/\\/g, "/"));
+    }
+  };
+  walk(rootDir);
+  return out.sort();
+}
+
+/** 核对 APK 内共享数据层每个 .mjs 与仓库逐字节一致（防止 APK 或共享层是旧版）。 */
+function verifyApkSharedSources(apkFile, extractRoot) {
+  const shared = listFilesUnder(path.join(ROOT, "shared"), ".mjs");
+  if (!shared.length) throw new Error("仓库 shared 目录为空，无法核对 APK 共享数据层");
+  for (const [i, rel] of shared.entries()) {
+    const got = sevenExtract(apkFile, `assets/public/shared/${rel}`, path.join(extractRoot, `apk-shared-${i}`));
+    if (sha256File(got) !== sha256File(path.join(ROOT, "shared", rel))) {
+      throw new Error(`APK 里的共享数据层 shared/${rel} 与仓库源不一致`);
+    }
+  }
+  return shared.length;
+}
+
+/** 核对 Windows app.asar 内 main / shared 全量源文件与关心的界面文件都和仓库一致。 */
+function verifyWindowsAsarSources(asarFile) {
+  const asar = require("@electron/asar");
+  const rels = [
+    ...listFilesUnder(path.join(ROOT, "shared"), ".mjs").map((r) => `shared/${r}`),
+    ...listFilesUnder(path.join(ROOT, "main"), ".js").map((r) => `main/${r}`),
+    "preload.js",
+    "renderer/app.js",
+    "renderer/style.css",
+    "renderer/manual.js",
+    "renderer/bond-math.js",
+    "renderer/index.html",
+  ];
+  for (const rel of rels) {
+    const buf = asar.extractFile(asarFile, rel.replace(/\//g, "\\"));
+    if (sha256(buf) !== sha256File(path.join(ROOT, rel))) {
+      throw new Error(`app.asar 的 ${rel} 与仓库源不一致`);
+    }
+  }
+  return rels.length;
+}
+
+/** 校验 APK 签名，并确认证书指纹仍是固定的发布证书（指纹不对不算通过）。 */
+function verifyApkCertificate(apkFile) {
+  const apksigner = findBuildTool("apksigner");
+  if (!apksigner) throw new Error("找不到 apksigner：无法核对 APK 签名证书。");
+  const r = spawnSync(apksigner, ["verify", "--print-certs", apkFile], {
+    encoding: "utf8", windowsHide: true, shell: /\.(bat|cmd)$/i.test(apksigner),
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`apksigner 校验失败：${((r.stderr || "") + (r.stdout || "")).slice(-1500)}`);
+  const m = /Signer #1 certificate SHA-256 digest:\s*([0-9a-f]{64})/i.exec((r.stdout || "") + "\n" + (r.stderr || ""));
+  if (!m) throw new Error("apksigner 没有返回签名证书 SHA-256 指纹");
+  const got = m[1].toLowerCase();
+  if (got !== EXPECTED_ANDROID_CERT_SHA256) {
+    throw new Error(`APK 签名证书指纹不一致：${got}，期望 ${EXPECTED_ANDROID_CERT_SHA256}`);
+  }
+  return got;
+}
+
 function inspectGameDb(dbFile, label, vlog) {
   const probeDir = path.join(path.dirname(vlog), "db-probe", label.replace(/[^\w.-]+/g, "_"));
   fs.mkdirSync(probeDir, { recursive: true });
@@ -484,18 +585,37 @@ async function verify(state) {
   const privacy = path.join(ROOT, "scripts", "privacy_clean.py");
   if (fs.existsSync(privacy)) runLogged("privacy_clean --check", process.platform === "win32" ? "python" : "python3", [privacy, "--check"], offLog);
 
-  // 2) 独立检查：APK 里必须是本仓库的界面与当前引擎，不能是旧产物。
+  // 2) 三个包的文件清单先查：不得混入个人库 / 备份 / 日志 / 文档。
   const apkFile = path.join(RELEASE_DIR, apk.file);
+  const sevenFile = path.join(RELEASE_DIR, seven.file);
+  const zipFile = path.join(RELEASE_DIR, zip.file);
   const ex = path.join(state.runDir, "extract");
+  state.archiveEntryCounts = {};
+  for (const [label, file] of [["APK", apkFile], ["7z", sevenFile], ["zip", zipFile]]) {
+    const count = assertArchiveEntriesClean(file, label);
+    state.archiveEntryCounts[label] = count;
+    fs.appendFileSync(vlog, `  [ok] ${label} 条目 ${count} 条：无个人库 / 备份 / 日志 / Markdown\n`, "utf8");
+    note(`    ✓ ${label} 条目 ${count}：无个人库、备份、日志或文档`);
+  }
+
+  // 3) APK 里必须是本仓库的界面 / 共享数据层 / 当前引擎，不能是旧产物。
   const apkApp = path.join(ex, "apk-app");
-  for (const rel of ["assets/public/app.js", "assets/public/style.css", "assets/public/manual.js"]) {
+  for (const [rel, src] of [
+    ["assets/public/app.js", "renderer/app.js"],
+    ["assets/public/style.css", "renderer/style.css"],
+    ["assets/public/manual.js", "renderer/manual.js"],
+    ["assets/public/bond-math.js", "renderer/bond-math.js"],
+  ]) {
     const got = sevenExtract(apkFile, rel, apkApp);
-    if (sha256File(got) !== sha256File(path.join(ROOT, rel === "assets/public/app.js" ? "renderer/app.js" : rel === "assets/public/style.css" ? "renderer/style.css" : "renderer/manual.js"))) {
+    if (sha256File(got) !== sha256File(path.join(ROOT, src))) {
       throw new Error(`APK 里的 ${rel} 与仓库源不一致`);
     }
     fs.appendFileSync(vlog, `  [ok] APK ${rel} 与仓库源逐字节一致\n`, "utf8");
     note(`    ✓ APK ${rel} 与仓库源一致`);
   }
+  const apkSharedCount = verifyApkSharedSources(apkFile, ex);
+  fs.appendFileSync(vlog, `  [ok] APK 共享数据层 ${apkSharedCount} 个 .mjs 与仓库逐字节一致\n`, "utf8");
+  note(`    ✓ APK 共享数据层 ${apkSharedCount} 个文件与仓库一致`);
   const apkEngine = sevenExtract(apkFile, "assets/public/engine-ts/web.js", path.join(ex, "apk-engine"));
   if (sha256File(apkEngine) !== sha256File(path.join(ROOT, "dist", "engine-ts", "web.js"))) {
     throw new Error("APK 里的 engine-ts/web.js 与仓库 dist 不一致（可能又打进了旧引擎）");
@@ -503,10 +623,12 @@ async function verify(state) {
   fs.appendFileSync(vlog, "  [ok] APK assets/public/engine-ts/web.js 与 dist 一致\n", "utf8");
   note("    ✓ APK 引擎 web.js 与仓库 dist 一致（含本轮改动）");
 
-  // 3) APK 版本号 / 签名。
+  // 4) APK 版本号 / 签名证书。
   const aapt2 = findBuildTool("aapt2");
-  if (aapt2) {
+  if (!aapt2) throw new Error("找不到 aapt2：无法核对 APK 版本。");
+  {
     const r = spawnSync(aapt2, ["dump", "badging", apkFile], { encoding: "utf8", windowsHide: true });
+    if (r.error) throw r.error;
     if (r.status !== 0) throw new Error("aapt2 dump badging 失败");
     const m = /versionCode='(\d+)' versionName='([^']+)'/.exec(r.stdout || "");
     if (!m || Number(m[1]) !== Number(mf.androidVersionCode) || m[2] !== mf.androidVersionName) {
@@ -514,43 +636,31 @@ async function verify(state) {
     }
     fs.appendFileSync(vlog, `  [ok] aapt2: versionCode=${m[1]} versionName=${m[2]}\n`, "utf8");
     note(`    ✓ APK 版本 ${m[2]} / ${m[1]}`);
-  } else {
-    fs.appendFileSync(vlog, "  [warn] 没找到 aapt2，跳过 APK 版本回读\n", "utf8");
   }
-  const apksigner = findBuildTool("apksigner");
-  if (apksigner) {
-    const r = spawnSync(apksigner, ["verify", "--print-certs", apkFile], {
-      encoding: "utf8", windowsHide: true, shell: /\.(bat|cmd)$/i.test(apksigner),
-    });
-    if (r.status !== 0) throw new Error(`apksigner 校验失败：${((r.stderr || "") + (r.stdout || "")).slice(-1500)}`);
-    fs.appendFileSync(vlog, "  [ok] apksigner verify --print-certs 通过\n", "utf8");
-    note("    ✓ APK 签名校验通过");
-  } else {
-    fs.appendFileSync(vlog, "  [warn] 没找到 apksigner，跳过签名核验\n", "utf8");
-  }
+  const certSha256 = verifyApkCertificate(apkFile);
+  state.androidCertSha256 = certSha256;
+  fs.appendFileSync(vlog, `  [ok] APK 签名证书 SHA-256 ${certSha256}\n`, "utf8");
+  note(`    ✓ APK 签名校验通过，证书指纹 ${certSha256.slice(0, 8)}…${certSha256.slice(-8)}`);
 
-  // 4) APK / Windows 的静态库体检（用 schema 的完整 USER_TABLES，不只官方脚本里那 5 张）。
+  // 5) APK / Windows 的静态库体检（用 schema 的完整 USER_TABLES，不只官方脚本里那 5 张）。
   const apkDb = sevenExtract(apkFile, "assets/public/db/game.db", path.join(ex, "apk-db"));
   inspectGameDb(apkDb, "APK game.db", vlog);
   inspectGameDb(path.join(APP_DIR, "db", "game.db"), "Windows game.db", vlog);
 
-  // 5) Windows asar：版本、界面文件哈希、无个人/开发文件。
+  // 6) Windows asar：版本、main / shared 全量源文件与界面文件哈希、无个人/开发文件。
   const asar = require("@electron/asar");
   const asarFile = path.join(APP_DIR, "resources", "app.asar");
   requireFile(asarFile, "app.asar");
   const asarNames = asar.listPackage(asarFile).map((n) => n.replace(/\\/g, "/"));
-  const badNames = asarNames.filter((n) => /(^|\/)(fgo_data\.db|backup)(\/|$)|\.log$|\.md$/i.test(n));
+  const badNames = asarNames.filter(isForbiddenArchiveEntry);
   if (badNames.length) throw new Error(`app.asar 出现可疑文件：${badNames.slice(0, 5).join(", ")}`);
   const asarPkg = JSON.parse(asar.extractFile(asarFile, "package.json").toString("utf8"));
   if (asarPkg.version !== version) throw new Error(`app.asar package.json version=${asarPkg.version}，期望 ${version}`);
-  for (const rel of ["renderer/app.js", "renderer/style.css", "renderer/manual.js"]) {
-    const buf = asar.extractFile(asarFile, rel);
-    if (sha256(buf) !== sha256File(path.join(ROOT, rel))) throw new Error(`app.asar 的 ${rel} 与仓库源不一致`);
-  }
-  fs.appendFileSync(vlog, `  [ok] app.asar ${asarNames.length} 条，version=${version}，app.js/style.css/manual.js 与仓库源一致\n`, "utf8");
-  note("    ✓ Windows app.asar 版本与界面文件同源");
+  const asarSourceCount = verifyWindowsAsarSources(asarFile);
+  fs.appendFileSync(vlog, `  [ok] app.asar ${asarNames.length} 条，version=${version}，main / shared 全量及界面 ${asarSourceCount} 个源文件与仓库逐字节一致\n`, "utf8");
+  note(`    ✓ Windows app.asar 版本、${asarSourceCount} 个源文件与仓库一致`);
 
-  // 6) Windows dist/engine-ts 与仓库 dist 一致（worker + 安卓 web 两份）。
+  // 7) Windows dist/engine-ts 与仓库 dist 一致（worker + 安卓 web 两份）。
   for (const f of ["worker.mjs", "web.js", "web.mjs"]) {
     const a = path.join(APP_DIR, "dist", "engine-ts", f);
     const b = path.join(ROOT, "dist", "engine-ts", f);
@@ -559,7 +669,7 @@ async function verify(state) {
   fs.appendFileSync(vlog, "  [ok] Windows dist/engine-ts/{worker.mjs,web.js,web.mjs} 与仓库 dist 一致\n", "utf8");
   note("    ✓ Windows 引擎三份产物与仓库 dist 一致");
 
-  // 7) zip / 7z 的 app.asar、game.db 与目录哈希一致（防压错旧目录）。
+  // 8) zip / 7z 的 app.asar、game.db 与目录哈希一致（防压错旧目录）。
   for (const [label, art] of [["7z", seven], ["zip", zip]]) {
     const out = path.join(ex, `${label}-compare`);
     const a = sevenExtract(path.join(RELEASE_DIR, art.file), "MyFGOApp/resources/app.asar", out);
@@ -570,7 +680,7 @@ async function verify(state) {
     note(`    ✓ ${label} 内 app.asar / game.db 与目录一致`);
   }
 
-  // 8) 最终发布说明：手写部分保留、下载表已按真实清单补齐。
+  // 9) 最终发布说明：手写部分保留、下载表已按真实清单补齐。
   checkFinalNotes(state, version);
   fs.appendFileSync(vlog, "  [ok] 最终 RELEASE_NOTES 下载表与清单一致，无禁用词\n", "utf8");
   note("    ✓ 最终发布说明与清单一致");
@@ -669,6 +779,8 @@ function writeReport(state) {
     artifacts: manifest.artifacts.map((a) => ({ file: a.file, bytes: a.bytes, sha256: a.sha256 })),
     androidVersionName: manifest.androidVersionName,
     androidVersionCode: manifest.androidVersionCode,
+    androidCertSha256: state.androidCertSha256 || null,
+    archiveEntryCounts: state.archiveEntryCounts || null,
     restoredDbHash: state.restoredDbHash,
     originalDbHash: state.originalDbHash,
     dbBackupDir: state.dbBackupDir,
@@ -793,4 +905,8 @@ if (IS_MAIN) {
   main().catch((e) => { console.error(e && e.stack ? e.stack : e); process.exitCode = 1; });
 }
 
-export { bumpPatch, isNewer, releaseBody, copyIssues, findBuildTool, inspectGameDb, sevenExtract };
+export {
+  bumpPatch, isNewer, releaseBody, copyIssues, findBuildTool, inspectGameDb, sevenExtract,
+  listArchiveEntries, isForbiddenArchiveEntry, assertArchiveEntriesClean,
+  verifyApkSharedSources, verifyWindowsAsarSources, verifyApkCertificate,
+};
