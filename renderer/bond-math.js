@@ -103,6 +103,49 @@
     return total;
   }
 
+  /**
+   * 一名从者当前能吃到哪些礼装的逐项明细（与引擎 evaluateTeam 的 traitHits / craftBonusDetails 同口径）。
+   * 用于同分替补换人、换礼装后的显示：只换数值不换这份明细，会把原位从者的命中项留在新从者名下。
+   */
+  function craftDetailsFor(traits, effectCrafts, supportCrafts) {
+    const set = traits instanceof Set ? traits : new Set(traits || []);
+    const traitHits = [];
+    const craftBonusDetails = [];
+    for (const raw of effectCrafts || []) {
+      const craft = raw && raw.groups ? raw : normCraft(raw);
+      if (!craft || !craft.isBond) continue;
+      const value = Number(craft.bonusValue || 0);
+      const flat = Number(craft.flatBonus || 0);
+      if (craft.bonusType === "trait") {
+        const matched = (craft.groups || []).filter((g) => g.length && g.every((t) => set.has(t)));
+        if (!matched.length) continue;
+        const groups = matched.map((g) => [...g]);
+        traitHits.push({ craftId: craft.id, craftName: craft.name, groups });
+        if (value > 0) {
+          craftBonusDetails.push({ craftId: craft.id, craftName: craft.name, type: "trait", value, groups });
+        }
+        if (flat > 0) {
+          craftBonusDetails.push({ craftId: craft.id, craftName: craft.name, type: "flat", value: flat });
+        }
+      } else if (craft.bonusType === "universal" || craft.bonusType === "support_only") {
+        if (value > 0) {
+          craftBonusDetails.push({ craftId: craft.id, craftName: craft.name, type: "universal", value });
+        }
+        if (flat > 0) {
+          craftBonusDetails.push({ craftId: craft.id, craftName: craft.name, type: "flat", value: flat });
+        }
+      }
+    }
+    for (const raw of supportCrafts || []) {
+      const craft = raw && raw.groups ? raw : normCraft(raw);
+      if (!craft || !(craft.supportBonus > 0)) continue;
+      craftBonusDetails.push({
+        craftId: craft.id, craftName: craft.name, type: "support", value: craft.supportBonus,
+      });
+    }
+    return { traitHits, craftBonusDetails };
+  }
+
   /** 通用加成（含助战位并入的那部分礼装；engine universal_bonus 同口径） */
   function universalBonus(crafts) {
     let total = 0;
@@ -200,6 +243,7 @@
     isUniversal,
     traitBonus,
     flatBonus,
+    craftDetailsFor,
     universalBonus,
     supportCraftBonus,
     formKeys,

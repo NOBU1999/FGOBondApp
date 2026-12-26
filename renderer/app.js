@@ -1420,6 +1420,10 @@ const App = {
         return field === "support" ? BondMath.supportCraftBonus(c) : 0;
       };
       const support = act(alt && alt.supportCraftId, "support") + act(alt && alt.supportSecondCraftId, "support");
+      const supportCrafts = [alt && alt.supportCraftId, alt && alt.supportSecondCraftId]
+        .filter((cid) => cid !== null && cid !== undefined && cid !== "")
+        .map((cid) => this.craftById(cid))
+        .filter(Boolean);
       const universal = typeof BondMath === "undefined" ? 0 : BondMath.universalBonus(effectCrafts);
       const supportInFront = (displayedTeam || []).some(
         (m) => m && m.isSupport && ["front_left", "front_middle", "front_right"].includes(String(m.position || "")),
@@ -1435,6 +1439,7 @@ const App = {
         traitCrafts: effectCrafts.filter((c) => (c.bonusType || c.bonus_type) === "trait"),
         universal,
         support,
+        supportCrafts,
         supportInFront,
         activity: Number(d.activityBonus || 0),
         // 引擎 evaluateTeam 的 bonusDetail.auraBonus / mainStoryBondBonus 已经是全队口径（与站在哪无关）。
@@ -1445,8 +1450,8 @@ const App = {
       };
     },
     /**
-     * 重算一位"被换上来"的成员。返回 `{ detail, stage }`；形态数据还没取到就返回 null
-     * （调用方保留引擎原值，等 `ensureServantForms` 回来后自动补上）。
+     * 重算一位成员的 `bonusDetail` 与逐项礼装明细。返回 `{ detail, stage, traitHits, craftBonusDetails }`；
+     * 形态数据还没取到就返回 null（调用方保留原值，等 `ensureServantForms` 回来后自动补上）。
      */
     recomputeMemberBonus(member, ctxInfo) {
       if (typeof BondMath === "undefined" || !member || member.isSupport) return null;
@@ -1456,9 +1461,13 @@ const App = {
       const form = BondMath.bestForm(forms, ctxInfo.traitCrafts) || member.stage || "fourth";
       const traits = new Set(forms[form] || []);
       const trait = BondMath.traitBonus(traits, ctxInfo.traitCrafts);
-      const flat = BondMath.flatBonus(traits, ctxInfo.effectCrafts);
       const b = (this.box && this.box[sid]) || {};
       const flags = this.bondFlagsFor(b);
+      const disabled = !!(flags.maxBond && !flags.switch2);
+      const flat = disabled ? 0 : BondMath.flatBonus(traits, ctxInfo.effectCrafts);
+      const details = disabled
+        ? { traitHits: [], craftBonusDetails: [] }
+        : BondMath.craftDetailsFor(traits, ctxInfo.effectCrafts, ctxInfo.supportCrafts);
       const frontline = BondMath.frontlineBonus(member.position, !!ctxInfo.supportInFront);
       const maxBondBonus = 0.25 * Number(ctxInfo.maxBondCount || 0);
       // ⚠️ Box 里存的是**百分数**（界面上写「20%」就是 20），而 bonusDetail 与 BondMath 一律用**小数**（0.2）。
@@ -1479,9 +1488,11 @@ const App = {
         mainStory,
       });
       // 满绊但没开「自身参与收益」⇒ 该位倍率记 0（引擎原样）
-      if (flags.maxBond && !flags.switch2) multiplier = 0;
+      if (disabled) multiplier = 0;
       return {
         stage: form,
+        traitHits: details.traitHits,
+        craftBonusDetails: details.craftBonusDetails,
         detail: {
           frontlineBonus: frontline,
           universalCraftBonus: ctxInfo.universal,
@@ -1933,8 +1944,8 @@ const App = {
      * 换队时只改 id 不改这几个字段 ⇒ 详情表里会"换成新人却还写着旧名字"、
      * 礼装格"新礼装的图 + 旧礼装的名字"（2026-10-21 修 Cost 时一并查出）。
      * 名字这类**纯展示**字段客户端能自己查库补，所以这里按 id 重取；
-     * 而 bonusDetail / traitHits 这类**算出来的**字段客户端算不出来，只能保持原样
-     * （同分替补由恒等式展开、数值本与本题相同，见 search 模块那段注释）。
+     * 而 bonusDetail / traitHits / craftBonusDetails 这类**算出来的**字段，
+     * 由 displayedResultTeam / applyCraftOverride 按当前这一支统一重算。
      */
     /** 同分替补里这一位是否算冠位（按本次请求的冠位名单快照重算；拿不到快照 → undefined，沿用旧值） */
     crownForDisplayedMember(position, servantId) {
@@ -2007,18 +2018,24 @@ const App = {
         );
       });
 
-      // 被换上来的人：引擎没给过他们的个体数值 ⇒ 按"自己的最优形态"重算一遍
-      // （公式与判据见 renderer/bond-math.js；队伍级的三项沿用本行引擎值）
+      // 整支同分替补都可能换了人或重新分配礼装：每位非助战的个人数值与礼装明细
+      // 都要按「这一支」重算（公式见 renderer/bond-math.js；队伍级活动/光环/主线沿用引擎值）。
+      // 只重算被换上的人不够：礼装换位会影响队里其他人，原从者的 traitHits/craftBonusDetails
+      // 还会被留在新从者名下（例如把「手稿之翼」留给了换上来的非 Caster）。
       const ctxInfo = this.teamBonusContext(result, alt, swapped);
       const need = [];
       const out = swapped.map((m) => {
         if (m.isSupport) return m;
-        const slot = byPos[String(m.position)] || {};
-        if (!slot.changed) return m;
         need.push(Number(m.servantId));
         const bonus = this.recomputeMemberBonus(m, ctxInfo);
         if (!bonus) return m;
-        return { ...m, stage: bonus.stage, bonusDetail: { ...(m.bonusDetail || {}), ...bonus.detail } };
+        return {
+          ...m,
+          stage: bonus.stage,
+          bonusDetail: { ...(m.bonusDetail || {}), ...bonus.detail },
+          traitHits: bonus.traitHits,
+          craftBonusDetails: bonus.craftBonusDetails,
+        };
       });
       // 形态数据还没取到 ⇒ 后台取回来（取到后界面自动重算，不是每帧都请求）
       if (need.some((sid) => !(this.servantForms || {})[sid])) this.ensureServantForms(need);
@@ -2334,15 +2351,19 @@ const App = {
       };
       const ctxInfo = this.teamBonusContext(result, altLike, applied);
       const need = [];
+      // 换一张礼装会改全队特性/通用加成与每位成员的命中明细：同队所有人都按新配置重算。
       const out = applied.map((m) => {
         if (m.isSupport) return m;
-        const c0 = pick(m.position, 0);
-        const c1 = pick(m.position, 1);
-        if (c0 === undefined && c1 === undefined) return m;
         need.push(Number(m.servantId));
         const bonus = this.recomputeMemberBonus(m, ctxInfo);
         if (!bonus) return m;
-        return { ...m, stage: bonus.stage, bonusDetail: { ...(m.bonusDetail || {}), ...bonus.detail } };
+        return {
+          ...m,
+          stage: bonus.stage,
+          bonusDetail: { ...(m.bonusDetail || {}), ...bonus.detail },
+          traitHits: bonus.traitHits,
+          craftBonusDetails: bonus.craftBonusDetails,
+        };
       });
       if (need.some((sid) => !(this.servantForms || {})[sid])) this.ensureServantForms(need);
       return out;
