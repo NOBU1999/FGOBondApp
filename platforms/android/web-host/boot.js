@@ -365,6 +365,12 @@
       kind: "package",
     },
     {
+      key: "jsdelivr-tags",
+      label: "jsDelivr 版本列表",
+      url: "https://data.jsdelivr.com/v1/packages/gh/NOBU1999/FGOBondApp",
+      kind: "jsversions",
+    },
+    {
       key: "github",
       label: "GitHub Releases",
       url: "https://api.github.com/repos/NOBU1999/FGOBondApp/releases/latest",
@@ -411,7 +417,7 @@
   api.checkAppUpdate = async () => {
     const current = currentAppVersion();
     const checks = [];
-    let found = null;
+    const candidates = [];
     for (const source of UPDATE_SOURCES) {
       try {
         const resp = await fetch(source.url, { cache: "no-store" });
@@ -422,25 +428,34 @@
           const v = parseVersion(data.version);
           if (!v) throw new Error("没有版本号");
           checks.push({ key: source.key, label: source.label, ok: true, version: v.raw });
-          if (!found) found = { version: v.raw, releaseUrl: GITHUB_RELEASES_URL, notes: "", source };
+          candidates.push({ version: v.raw, releaseUrl: GITHUB_RELEASES_URL, notes: "", source });
+        } else if (source.kind === "jsversions") {
+          const data = JSON.parse(text);
+          let bestVersion = null;
+          for (const item of Array.isArray(data.versions) ? data.versions : []) {
+            const raw = typeof item === "string" ? item : item && item.version;
+            const v = parseVersion(raw);
+            if (v && (!bestVersion || versionNewer(v.raw, bestVersion))) bestVersion = v.raw;
+          }
+          if (!bestVersion) throw new Error("版本列表里没有版本号");
+          checks.push({ key: source.key, label: source.label, ok: true, version: bestVersion });
+          candidates.push({ version: bestVersion, releaseUrl: GITHUB_RELEASES_URL, notes: "", source });
         } else if (source.kind === "github") {
           const data = JSON.parse(text);
           const v = parseVersion(data.tag_name || data.name);
           if (!v) throw new Error("没有版本号");
           checks.push({ key: source.key, label: source.label, ok: true, version: v.raw });
-          if (!found) {
-            found = {
-              version: v.raw,
-              releaseUrl: data.html_url || GITHUB_RELEASES_URL,
-              notes: String(data.body || "").slice(0, 500),
-              source,
-            };
-          }
+          candidates.push({
+            version: v.raw,
+            releaseUrl: data.html_url || GITHUB_RELEASES_URL,
+            notes: String(data.body || "").slice(0, 500),
+            source,
+          });
         } else {
           const v = parseVersion(text);
           if (!v) throw new Error("镜像页里没有版本号");
           checks.push({ key: source.key, label: source.label, ok: true, version: v.raw });
-          if (!found) found = { version: v.raw, releaseUrl: GITHUB_RELEASES_URL, notes: "", source };
+          candidates.push({ version: v.raw, releaseUrl: GITHUB_RELEASES_URL, notes: "", source });
         }
       } catch (err) {
         checks.push({
@@ -450,6 +465,13 @@
           detail: String((err && err.message) || err),
         });
       }
+    }
+    // 各源都拿完后取最高版本，别被 CDN 的旧缓存卡住；同版本优先用 GitHub Releases（带更新说明）
+    let found = null;
+    for (const c of candidates) {
+      const better = !found || versionNewer(c.version, found.version);
+      const sameGithub = !!found && c.version === found.version && c.source.kind === "github" && found.source.kind !== "github";
+      if (better || sameGithub) found = c;
     }
     if (!found) {
       return {
