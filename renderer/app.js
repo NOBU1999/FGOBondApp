@@ -558,6 +558,8 @@ const App = {
         ignoreMaxBond: false,
         // 显示「距离牵绊升级还剩多少牵绊点数」以及结果里的「还差多少把」（默认开）
         showBondRemainBattles: true,
+        // 牵绊场次累计方式：默认 false=0~9 级累计到 10 级；true=改为 0~9 级累计（0~8 级累计到 9 级，9 级起按下一级升级）
+        bondRemainToNine: false,
         // 编队记忆（v0.3.8）：按「账号 × 模式」记住当前编成，切模式 / 切账号 / 重启后自动恢复。
         // 存在数据库里（user_team_memory），不是 localStorage —— 换机器时能跟着个人数据一起导出。
         rememberTeamByMode: true,
@@ -4408,26 +4410,34 @@ const App = {
       }
       return Array.isArray(growth) ? growth : null;
     },
-    /** 距离升到 10 级牵绊还差多少点；10 级以下且上限允许时，当前等级剩余 + 后续各级需求 */
-    bondRemainToTenPoints(id) {
+    /** 当前「升到 N 级还差几把」的累计目标：默认 10 级，开启 0~9 级累计后为 9 级 */
+    bondRemainTargetLevel() {
+      return this.resultSettings && this.resultSettings.bondRemainToNine ? 9 : 10;
+    },
+    /** 距离目标等级牵绊还差多少点；低于目标且上限允许时，当前等级剩余 + 后续各级需求 */
+    bondRemainToTargetPoints(id, target) {
       const b = this.box && this.box[id];
       if (!b) return null;
       const rank = Number(b.bondRank || 0);
       const max = Number(b.bondMaxRank || 0);
-      if (!(rank >= 0 && rank < 10)) return null;
-      if (max > 0 && max < 10) return null;
+      if (!(rank >= 0 && rank < target)) return null;
+      if (max > 0 && max < target) return null;
       const growth = this.bondGrowthOf(id);
-      if (!growth || growth.length <= 9) return null;
+      if (!growth || growth.length < target) return null;
       const raw = b.bondRemain;
       if (raw === null || raw === undefined || raw === "") return null;
       let total = Number(raw);
       if (!Number.isFinite(total) || total < 0) return null;
-      for (let level = rank + 1; level <= 9; level++) {
+      for (let level = rank + 1; level <= target - 1; level++) {
         const need = Number(growth[level]);
         if (!Number.isFinite(need) || need <= 0) return null;
         total += need;
       }
       return total;
+    },
+    /** 原有 10 级累计算法（默认口径）；单测与兼容用 */
+    bondRemainToTenPoints(id) {
+      return this.bondRemainToTargetPoints(id, 10);
     },
     /** 结果加成栏的「还差多少把」；不满足条件返回 null */
     bondRemainRuns(r, m) {
@@ -4441,7 +4451,8 @@ const App = {
       const rank = Number(b.bondRank || 0);
       const max = Number(b.bondMaxRank || 0);
       if (rank > 0 && max > 0 && rank >= max) return null;
-      let remain = this.bondRemainToTenPoints(m.servantId);
+      const target = this.bondRemainTargetLevel();
+      let remain = this.bondRemainToTargetPoints(m.servantId, target);
       if (remain === null) {
         const raw = b.bondRemain;
         if (raw === null || raw === undefined || raw === "") return null;
@@ -4451,12 +4462,13 @@ const App = {
       if (!(remain > 0)) return null;
       return Math.ceil(remain / points);
     },
-    /** 结果加成栏里「还差 N 把」的整句（10 级以下累计到 10 级，其余仍到下一级） */
+    /** 结果加成栏里「还差 N 把」的整句（低于累计目标时累计到目标等级，其余仍到下一级） */
     bondRemainText(r, m) {
       const runs = this.bondRemainRuns(r, m);
       if (runs === null) return "";
-      const toTen = this.bondRemainToTenPoints(m.servantId) !== null;
-      return (toTen ? "升到 10 级牵绊还差 " : "距离牵绊升级还差 ") + runs + " 把";
+      const target = this.bondRemainTargetLevel();
+      const cumulative = this.bondRemainToTargetPoints(m.servantId, target) !== null;
+      return (cumulative ? `升到 ${target} 级牵绊还差 ` : "距离牵绊升级还差 ") + runs + " 把";
     },
     toggleSwitch2(id) {
       this.box[id].switch2 = !this.box[id].switch2;
@@ -8418,7 +8430,7 @@ const App = {
               :value="bondRemainInputValue(servantDetail.servantId)"
               :disabled="bondRemainLocked(servantDetail.servantId)"
               @change="setBondRemain(servantDetail.servantId, $event.target.value)" />
-            <div class="text-muted" style="margin-top:2px">抓包导入会自动填入到下一级的剩余点数；10 级以下的结果会累计显示升到 10 级还差几把。</div>
+            <div class="text-muted" style="margin-top:2px">抓包导入会自动填入到下一级的剩余点数；结果默认在 10 级以下累计显示升到 10 级还差几把，计算设置里可改为 0~9 级累计。</div>
           </div>
           <div v-if="bondFlagsAuto(servantDetail.servantId)" class="text-muted" style="margin:4px 0 2px"
                title="Lv ≥ 15 ⇒ 给全队 25%；未达上限 ⇒ 自身照常计收益。想手勾请把等级填 0">
@@ -8621,10 +8633,17 @@ const App = {
             <input type="checkbox" v-model="resultSettings.ignoreMaxBond" @change="persistResultSettings" />
             <span>把 Box 里全部从者视为「非满绊」</span>
           </label>
-          <label class="settings-row" title="开启后在从者设置里显示「距离牵绊升级还剩多少牵绊点数」输入框，并在结果详情的个人倍率栏中显示所需场次：10 级以下显示升到 10 级还差几把，10 级及以上显示距离下一级升级还差几把。">
+          <label class="settings-row" title="开启后在从者设置里显示「距离牵绊升级还剩多少牵绊点数」输入框，并在结果详情的个人倍率栏中显示所需场次：默认 10 级以下累计显示升到 10 级；开启下面的 0~9 级选项后，0~8 级累计显示升到 9 级，9 级及以上显示距离下一级升级还差几把。">
             <input type="checkbox" v-model="resultSettings.showBondRemainBattles" @change="persistResultSettings" />
             <span>显示牵绊升级剩余点数与所需场次</span>
           </label>
+          <label class="settings-row" title="默认：0~9 级累计显示升到 10 级还差几把。勾选后：0~8 级累计显示升到 9 级还差几把，9 级及以上显示距离下一级升级还差几把。">
+            <input type="checkbox" v-model="resultSettings.bondRemainToNine" :disabled="!resultSettings.showBondRemainBattles" @change="persistResultSettings" />
+            <span>牵绊场次按 0~9 级累计（9 级起按下一级）</span>
+          </label>
+          <div class="text-muted" style="margin:-4px 0 4px">
+            默认关闭：0~9 级累计显示「升到 10 级牵绊还差 N 把」。勾选后：0~8 级累计显示「升到 9 级牵绊还差 N 把」；9 级及以上显示「距离牵绊升级还差 N 把」。
+          </div>
           <label class="settings-row" title="按「账号 × 模式」各存一份编队：切模式、切账号、重启程序后自动恢复上次的编成与队伍配置。关掉则每次都从当前界面继续，不记忆。">
             <input type="checkbox" v-model="resultSettings.rememberTeamByMode" @change="persistResultSettings" />
             <span>记住每个账号 / 每个模式上次的编队</span>
