@@ -503,6 +503,10 @@
         {
           "path": "result[0].crownPositions",
           "eq": []
+        },
+        {
+          "path": "result[0].sortMode",
+          "eq": "multiplier"
         }
       ]
     },
@@ -581,6 +585,7 @@
       "args": [
         {
           "name": "队伍乙",
+          "sortMode": "points",
           "result": {
             "status": "success",
             "top20": [
@@ -624,6 +629,10 @@
         {
           "path": "result[0].resultDataRevision",
           "eq": "rev-A"
+        },
+        {
+          "path": "result[0].sortMode",
+          "eq": "points"
         },
         {
           "path": "result[1].name",

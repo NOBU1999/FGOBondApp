@@ -84,8 +84,8 @@ export function createTeamsDomain({ sql }) {
         ? team.supportSecondCraftId
         : null;
     const info = sql.run(
-      `INSERT INTO user_teams (name, fixed_servants, fixed_crafts, support_id, support_craft_id, support_second_craft_id, support_position, cost_limit, strategy, quality_mode, mode, crown_class, crown_positions, base_bond, neighborhood, search_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO user_teams (name, fixed_servants, fixed_crafts, support_id, support_craft_id, support_second_craft_id, support_position, cost_limit, strategy, quality_mode, mode, crown_class, crown_positions, base_bond, neighborhood, search_order, sort_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         team.name || "",
         JSON.stringify(team.fixedServants || []),
@@ -105,6 +105,7 @@ export function createTeamsDomain({ sql }) {
           ? team.neighborhood
           : "standard",
         team.searchOrder === "craft" ? "craft" : "servant",
+        team.sortMode === "points" ? "points" : "multiplier",
       ]
     );
     const teamId = info.lastInsertRowid;
@@ -127,7 +128,7 @@ export function createTeamsDomain({ sql }) {
               t.support_position AS supportPosition, t.cost_limit AS costLimit, t.strategy,
               t.quality_mode AS qualityMode, t.mode, t.crown_class AS crownClass,
               t.crown_positions AS crownPositions, t.base_bond AS baseBond, t.neighborhood,
-              t.search_order AS searchOrder, t.created_at AS createdAt,
+              t.search_order AS searchOrder, t.sort_mode AS sortMode, t.created_at AS createdAt,
               t.result_id AS resultId, r.data_revision AS resultDataRevision,
               r.created_at AS resultSavedAt
          FROM user_teams t LEFT JOIN saved_results r ON r.id = t.result_id

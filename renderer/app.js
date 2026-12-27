@@ -5266,12 +5266,18 @@ const App = {
       // 读预设后也要按名单补默认冠位：老预设里可能没存冠位标记（2026-11-01）
       if (this.crownModeOn) this.applyRosterCrowns();
       this.baseBond = Number(preset.baseBond || 0);
+      const hasStoredSortMode = preset.sortMode === "points" || preset.sortMode === "multiplier";
       this.sortMode = preset.sortMode === "points" ? "points" : "multiplier";
       this.presetModalVisible = false;
       // 该预设挂着存档结果 ⇒ 直接显示，不重算（用户 2026-10-14 的需求）；
       // 没挂结果就把结果区清空 —— 否则屏幕上还留着上一次的结果，看着像这个预设算过
       // （用户 2026-10-18 指出）
       const shown = preset.hasResult ? await this.showSavedResult(preset) : false;
+      // 旧预设没有 sort_mode 列：若挂着的结果请求里记着当时的排序口径，就沿用它（老存档恢复）。
+      if (shown && !hasStoredSortMode && this.lastResultSnapshot && this.lastResultSnapshot.payload) {
+        const savedSortMode = this.lastResultSnapshot.payload.sortMode;
+        if (savedSortMode === "points" || savedSortMode === "multiplier") this.sortMode = savedSortMode;
+      }
       if (!shown) this.clearResultArea();
     },
     /** 取某预设挂着的存档结果并显示（**不调用引擎**）。返回是否真的显示了结果。 */

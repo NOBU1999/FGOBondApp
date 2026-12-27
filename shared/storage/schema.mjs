@@ -167,6 +167,7 @@ export const PERSONAL_DDL = `
     base_bond REAL DEFAULT 0,
     neighborhood TEXT DEFAULT 'standard',
     search_order TEXT DEFAULT 'servant',
+    sort_mode TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     result_id INTEGER
   );
@@ -196,6 +197,7 @@ export const PERSONAL_ALTERS = [
   "ALTER TABLE user_teams ADD COLUMN quality_mode TEXT DEFAULT 'balanced'",
   "ALTER TABLE user_teams ADD COLUMN neighborhood TEXT DEFAULT 'standard'",
   "ALTER TABLE user_teams ADD COLUMN search_order TEXT DEFAULT 'servant'",
+  "ALTER TABLE user_teams ADD COLUMN sort_mode TEXT",
   "ALTER TABLE user_teams ADD COLUMN support_position TEXT DEFAULT 'front_right'",
   "ALTER TABLE user_teams ADD COLUMN support_second_craft_id INTEGER",
   "ALTER TABLE user_teams ADD COLUMN mode TEXT DEFAULT 'normal'",
