@@ -524,11 +524,6 @@ const App = {
         autoExpandFirst: false,
         showSearchStats: false,
         showBonusFormula: false,
-        showCostBreakdown: false,
-        showCraftTriggers: true,
-        showCraftHits: false,
-        showDataVersion: false,
-        showResultBondBadge: false,
         hideEmptyCraftSlots: false,
         hideSupport: false,
         compareMode: false,
@@ -7015,7 +7010,7 @@ const App = {
           · 已按分数从高到低核对 {{ formatCount(lastSearchStats.processed) }} 支队伍
           <span :title="'排名靠前的队伍都在这批里；被跳过的是分数上限低于当前榜尾、挤不进现有名次的那批（本次池内共 ' + formatCount(lastSearchStats.poolCombos || 0) + ' 支组合）。范围越大越慢，可调「计算质量」或开「超级模式」。'">ⓘ</span>
         </div>
-        <div v-if="resultSettings.showDataVersion" class="search-stats text-muted">
+        <div class="search-stats text-muted">
           客户端 v{{ info && info.version ? info.version : '?' }} · 数据更新 {{ info && info.dataUpdatedAt ? info.dataUpdatedAt : '未知' }} · 数据区 {{ info && info.dataRegion ? info.dataRegion : 'JP' }}
         </div>
         <div v-if="!results.length" class="empty">点击“开始计算”后结果会显示在这里</div>
@@ -7140,7 +7135,7 @@ const App = {
                 <div v-else class="mini-avatar fallback">{{ (m.name || '?').charAt(0) }}</div>
                 <div class="mini-stage">{{ stageNumber(m.stage) }}</div>
                 <div
-                  v-if="resultSettings.showResultBondBadge && resultBondInfo(m)"
+                  v-if="resultBondInfo(m)"
                   class="bond-badge mini-bond-badge"
                   :class="resultBondInfo(m).kind"
                   :title="'牵绊 ' + resultBondInfo(m).text + '（阶段：' + resultMemberStage(m) + '）'"
@@ -7252,7 +7247,7 @@ const App = {
                         </div>
                       </div>
                     </div>
-                    <div v-if="resultSettings.showCostBreakdown && !m.isSupport" class="text-muted detail-extra-line">{{ resultCostBreakdown(m) }}</div>
+                    <div v-if="!m.isSupport" class="text-muted detail-extra-line">{{ resultCostBreakdown(m) }}</div>
                   </td>
                   <td data-label="加成明细">
                     <div v-if="m.isSupport" class="text-muted">助战不参与个人收益</div>
@@ -7287,8 +7282,8 @@ const App = {
               <div v-for="c in resultTeamCrafts(r)" :key="c.id" class="detail-craft-detail" style="margin-bottom:4px">
                 <span class="detail-craft-name">{{ c.name }}</span>
                 <span v-if="c.cost !== undefined" class="text-muted">（Cost {{ c.cost }}）</span>
-                <span v-if="resultSettings.showCraftTriggers && c.bonusType === 'trait'" class="text-muted">：{{ traitGroupsText(c) }}</span>
-                <div v-if="resultSettings.showCraftHits && c.bonusType === 'trait'" class="text-muted">命中：{{ craftHitMembers(r, c.id) }}</div>
+                <span v-if="c.bonusType === 'trait'" class="text-muted">：{{ traitGroupsText(c) }}</span>
+                <div v-if="c.bonusType === 'trait'" class="text-muted">命中：{{ craftHitMembers(r, c.id) }}</div>
                 <div class="text-muted">{{ c.detail || '' }}</div>
               </div>
             </div>
@@ -8213,26 +8208,6 @@ const App = {
           <label class="settings-row">
             <input type="checkbox" v-model="resultSettings.showBonusFormula" @change="persistResultSettings" />
             <span>在详情里显示成员加成计算式</span>
-          </label>
-          <label class="settings-row">
-            <input type="checkbox" v-model="resultSettings.showCostBreakdown" @change="persistResultSettings" />
-            <span>在详情里显示成员 Cost 明细</span>
-          </label>
-          <label class="settings-row">
-            <input type="checkbox" v-model="resultSettings.showCraftTriggers" @change="persistResultSettings" />
-            <span>显示特性礼装的触发条件</span>
-          </label>
-          <label class="settings-row">
-            <input type="checkbox" v-model="resultSettings.showCraftHits" @change="persistResultSettings" />
-            <span>显示特性礼装的命中成员</span>
-          </label>
-          <label class="settings-row">
-            <input type="checkbox" v-model="resultSettings.showDataVersion" @change="persistResultSettings" />
-            <span>显示客户端版本 / 数据更新时间 / 数据区</span>
-          </label>
-          <label class="settings-row">
-            <input type="checkbox" v-model="resultSettings.showResultBondBadge" @change="persistResultSettings" />
-            <span>在方案从者头像角标显示牵绊等级</span>
           </label>
           <label class="settings-row">
             <input type="checkbox" v-model="resultSettings.hideEmptyCraftSlots" @change="persistResultSettings" />
