@@ -33,7 +33,7 @@ const TIMEOUT_MS = 15000;
 const UA = "FGOBondApp/0.1";
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const EXPANSION_DIR_NAME = "avatars-expansion";
-const EXPANSION_CONCURRENCY = 24;
+const EXPANSION_CONCURRENCY = 64;
 
 /** 运行时头像目录（可写，随运行库保留） */
 function avatarDir() {

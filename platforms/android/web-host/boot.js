@@ -553,7 +553,7 @@
   const AVATAR_CDN = "https://static.atlasacademy.io/{region}/Faces/f_{code}.png";
   const AVATAR_REGIONS = ["JP", "CN"];
   const AVATAR_EXPANSION_DIR = "avatars-expansion";
-  const AVATAR_EXPANSION_CONCURRENCY = 16;
+  const AVATAR_EXPANSION_CONCURRENCY = 32;
   let avatarExpansionState = {
     downloading: false,
     total: 0,
