@@ -99,8 +99,8 @@ npm run test:contracts -- --suite bridge     # 桥接用例全部跑一遍（不
 |---|---|---|---|---|
 | `calculate` | `payload`（见 `engine-protocol.md`） | 算出 Top N 队伍 | 🔵 | 桌面 = 起子进程；网页 / 安卓 = Worker + WASM，**同一份 JSON** |
 | `cancelEngine` | – | 取消正在跑的计算 | 🔵 | 桌面 = kill 子进程；网页 = Worker 终止 |
-| `checkDataUpdate` | – | 检查远程是否有新数据（只 HEAD 比对，不下载） | 🔵 | 网页 / 安卓不适用（随包发版） |
-| `updateData` | – | 全量重建游戏数据（**保留个人数据**） | 🔵 | 网页 / 安卓不适用（随包发版） |
+| `checkDataUpdate` | – | 检查远程是否有新数据（只比对版本，不下载） | 🔵 | 桌面查 Atlas；安卓查云端预建数据分支的 manifest（不下载游戏库） |
+| `updateData` | – | 全量重建游戏数据（**保留个人数据**） | 🔵 | 桌面下 Atlas 并建库；安卓下载预建的 game.db + 活动表，校验后只替换实时静态表 |
 | `resetStaticData` | – | 重建静态数据 | 🔵 | 网页 / 安卓不适用或随包重置 |
 
 ### 2.6 系统能力与事件（5）
@@ -125,7 +125,7 @@ npm run test:contracts -- --suite bridge     # 桥接用例全部跑一遍（不
 | 剪贴板 | Electron `clipboard` | `navigator.clipboard` + 兜底（选中文本提示用户手动复制） |
 | 文件导入 | 对话框 / 粘贴文本 | `<input type="file">` / 粘贴 |
 | 文件导出 | 保存对话框 | 浏览器下载（Blob） |
-| 联网更新数据 | TS 数据管线（`engine-ts/src/dataFetch.ts`） | 不做（随包发版） |
+| 联网更新数据 | TS 数据管线（`engine-ts/src/dataFetch.ts`） | 下载 GitHub Actions 预建的静态数据包（`data` 分支）；手机上不建库 |
 | 自更新 | 解压覆盖程序目录（程序内只提供"检查更新"） | APK 覆盖安装；网页不涉及 |
 
 ## 4. 变更流程（阶段 3 之后生效）

@@ -27,6 +27,7 @@ const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 // 个人表 / 个人设置键的清单只认 shared/storage/schema.mjs 这一份：
 // 各脚本各写一套时漏过一次（v0.3.1~v0.3.4 的 APK 曾带上 saved_results / user_crown_servants）。
 const { USER_TABLES: PERSONAL_TABLES, USER_META_KEYS: PERSONAL_META_KEYS } = require("../../shared/storage/schema.mjs");
+const { computeDataRevision } = require("../lib/data-revision.cjs");
 
 function log(...args) {
   console.log("[bundle]", ...args);
@@ -161,13 +162,22 @@ if (existsSync(eventFile)) {
 // 界面里显示的版本 = 安卓的 versionName（"0.1.13+260920"）：由 build_all.mjs 传进来，
 // 保证"系统设置里看到的版本"和"界面里看到的版本"是同一天、同一个号。
 const APP_VERSION = process.env.FGO_ANDROID_VERSION || PKG.version;
+// 安卓「更新数据」：随包数据的内容版本（与云端 data 分支的 manifest.revision 同口径）。
+// APK_BUILD_ID 还带版本号/数据序号：装了新版 APK 后旧的应用内更新数据自动作废，随包数据优先。
+const bundledDb = path.join(ROOT, "db", "game.db");
+const bundledEvent = path.join(ROOT, "db", "event_bond_bonus.json");
+const BUNDLED_DATA_REVISION =
+  existsSync(bundledDb) && existsSync(bundledEvent) ? computeDataRevision(bundledDb, bundledEvent) : "";
+const APK_BUILD_ID = `${APP_VERSION}#${PKG.androidDataRevision || 1}#${BUNDLED_DATA_REVISION || "no-data"}`;
 const indexPath = path.join(OUT, "index.html");
 let html = readFileSync(indexPath, "utf8");
 const marker = '<script src="./app.js"></script>';
 if (!html.includes(marker)) throw new Error("index.html 结构变了：找不到 app.js 引用，无法注入宿主");
 if (!html.includes("web-host/boot.js")) {
   const inject = [
-    `<script>window.__FGO_APP_VERSION = ${JSON.stringify(APP_VERSION)};</script>`,
+    `<script>window.__FGO_APP_VERSION = ${JSON.stringify(APP_VERSION)}; ` +
+      `window.__FGO_BUNDLED_DATA_REVISION = ${JSON.stringify(BUNDLED_DATA_REVISION)}; ` +
+      `window.__FGO_APK_BUILD_ID = ${JSON.stringify(APK_BUILD_ID)};</script>`,
     `<script src="./vendor/sqljs/sql-wasm.js"></script>`,
     `<script src="./platforms/android/web-host/boot.js"></script>`,
     marker,

@@ -350,10 +350,9 @@
     if (cancelTsEngine()) return Promise.resolve({ ok: true, graceful: true });
     return Promise.resolve({ ok: true });
   };
-  api.checkDataUpdate = () =>
-    Promise.reject(new Error("安卓版不支持联网检查更新；数据随安装包发布（更新请下载新版 APK）"));
-  api.updateData = () =>
-    Promise.reject(new Error("安卓版不支持联网更新数据；数据随安装包发布（更新请下载新版 APK）"));
+  // 安卓「更新数据」：下载项目云端预建好的静态数据包（见下方「游戏数据更新」）。
+  api.checkDataUpdate = () => androidCheckDataUpdate();
+  api.updateData = () => androidUpdateData();
   api.resetStaticData = () =>
     Promise.reject(new Error("安卓版暂不支持重置静态数据；可卸载重装以恢复初始数据"));
   // ---- 检查软件更新：安卓本来就没有桌面那套更新器（更新＝覆盖安装 APK），只查最新版本号并给链接 ----
@@ -1042,7 +1041,426 @@
     }
   }
 
-  /** 把内存库写回应用数据目录（只写个人库；静态数据在 APK 里，不需要写） */
+  // =========================================================================
+  // 游戏数据更新：云端预建数据包（GitHub Actions 的 data 分支）
+  //   手机不做「下载大 JSON → 解析 → 建库」，只下载 10MB 左右的 game.db + 活动表；
+  //   随包数据是基线；应用内更新的数据放 DATA，并用 APK_BUILD_ID 判断是否仍属于当前安装包。
+  //   装新版 APK 后（BUILD_ID 变了）旧的 DATA 更新自动失效，随包数据重新优先。
+  // =========================================================================
+  const DATA_REPO = "NOBU1999/FGOBondApp";
+  const DATA_BRANCH = "data";
+  const DATA_COMMIT_API = `https://api.github.com/repos/${DATA_REPO}/branches/${DATA_BRANCH}`;
+  const STATIC_MARKER_FILE = "static-update.json";
+  const STATIC_EVENT_FILE = "event_bond_bonus.json";
+  const APK_BUILD_ID = String(window.__FGO_APK_BUILD_ID || window.__FGO_APP_VERSION || "dev");
+  const BUNDLED_DATA_REVISION = String(window.__FGO_BUNDLED_DATA_REVISION || "");
+  let activeDataRevision = BUNDLED_DATA_REVISION;
+  let usesUpdatedStatic = false;
+  let dataUpdateBusy = false;
+
+  function dataBasesForRef(ref) {
+    return [
+      `https://fastly.jsdelivr.net/gh/${DATA_REPO}@${ref}`,
+      `https://cdn.jsdelivr.net/gh/${DATA_REPO}@${ref}`,
+      `https://raw.githubusercontent.com/${DATA_REPO}/${ref}`,
+    ];
+  }
+
+  async function dataFetchWithTimeout(url, options, timeoutMs) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const opts = Object.assign({}, options || {});
+      if (controller) opts.signal = controller.signal;
+      return await fetch(url, opts);
+    } catch (err) {
+      if (err && err.name === "AbortError") throw new Error("网络超时");
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** 先取 data 分支最新 commit（CDN 用 SHA 固定缓存），取不到再用分支名。 */
+  async function resolveDataRefs() {
+    let sha = "";
+    try {
+      const resp = await dataFetchWithTimeout(DATA_COMMIT_API, { cache: "no-store" }, 12000);
+      if (resp.ok) {
+        const data = await resp.json();
+        const got = data && data.commit && data.commit.sha;
+        if (typeof got === "string" && /^[0-9a-f]{40}$/i.test(got)) sha = got;
+      }
+    } catch (_) {
+      /* GitHub API 慢/限流 → 退回分支名 */
+    }
+    const bases = [];
+    for (const ref of sha ? [sha, DATA_BRANCH] : [DATA_BRANCH]) {
+      for (const base of dataBasesForRef(ref)) {
+        if (bases.indexOf(base) < 0) bases.push(base);
+      }
+    }
+    return bases;
+  }
+
+  function validateDataManifest(data) {
+    if (!data || data.schema !== 1) throw new Error("数据清单格式不正确");
+    if (!/^[0-9a-f]{64}$/i.test(String(data.revision || ""))) throw new Error("数据清单缺少 revision");
+    const files = data.files || {};
+    for (const [key, name] of [["gameDb", "game.db"], ["eventBondBonus", "event_bond_bonus.json"]]) {
+      const f = files[key];
+      if (!f || f.name !== name) throw new Error("数据清单缺少文件：" + name);
+      if (!/^[0-9a-f]{64}$/i.test(String(f.sha256 || ""))) throw new Error("数据清单缺少 sha256：" + name);
+      if (!Number.isFinite(Number(f.bytes)) || Number(f.bytes) <= 0) throw new Error("数据清单大小不正确：" + name);
+    }
+    return data;
+  }
+
+  async function fetchDataManifest() {
+    const bases = await resolveDataRefs();
+    let lastError = null;
+    for (const base of bases) {
+      try {
+        const resp = await dataFetchWithTimeout(`${base}/manifest.json?t=${Date.now()}`, { cache: "no-store" }, 15000);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const manifest = validateDataManifest(await resp.json());
+        return { manifest, bases: [base].concat(bases.filter((b) => b !== base)) };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw new Error("获取更新数据清单失败：" + ((lastError && lastError.message) || lastError));
+  }
+
+  async function readResponseBytesWithProgress(resp, expectedBytes, onPercent) {
+    const headerTotal = Number(resp.headers.get("content-length") || 0);
+    const total = headerTotal > 0 ? headerTotal : expectedBytes > 0 ? expectedBytes : 0;
+    if (!resp.body || typeof resp.body.getReader !== "function") {
+      const out = new Uint8Array(await resp.arrayBuffer());
+      if (onPercent) onPercent(100);
+      return out;
+    }
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let received = 0;
+    let lastPct = -1;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      const chunk = part.value;
+      if (!chunk || !chunk.length) continue;
+      chunks.push(chunk);
+      received += chunk.length;
+      if (total > 0 && onPercent) {
+        const pct = Math.min(99, Math.floor((received * 100) / total));
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onPercent(pct);
+        }
+      }
+    }
+    const out = new Uint8Array(received);
+    let off = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, off);
+      off += chunk.length;
+    }
+    if (onPercent) onPercent(100);
+    return out;
+  }
+
+  async function sha256HexBytes(bytes) {
+    const subtle = window.crypto && window.crypto.subtle;
+    if (!subtle || typeof subtle.digest !== "function") {
+      throw new Error("当前环境无法校验数据（SHA-256 不可用）");
+    }
+    const digest = await subtle.digest("SHA-256", bytes);
+    const view = new Uint8Array(digest);
+    let out = "";
+    for (let i = 0; i < view.length; i += 1) out += view[i].toString(16).padStart(2, "0");
+    return out;
+  }
+
+  async function fetchDataFile(bases, manifest, fileKey, onPercent) {
+    const info = manifest.files[fileKey];
+    const urlName = encodeURIComponent(info.name);
+    let lastError = null;
+    for (const base of bases) {
+      try {
+        const url = `${base}/${urlName}?v=${encodeURIComponent(manifest.revision)}`;
+        const resp = await dataFetchWithTimeout(url, { cache: "no-store" }, 5 * 60 * 1000);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const bytes = await readResponseBytesWithProgress(resp, Number(info.bytes), onPercent);
+        if (bytes.length !== Number(info.bytes)) {
+          throw new Error(`大小不一致（收到 ${bytes.length}，应为 ${info.bytes}）`);
+        }
+        const got = await sha256HexBytes(bytes);
+        if (got.toLowerCase() !== String(info.sha256).toLowerCase()) throw new Error("SHA-256 校验失败");
+        return bytes;
+      } catch (err) {
+        lastError = err;
+        pushDiag("warn", `下载数据文件 ${info.name} 失败（${base}）：${(err && err.message) || err}`);
+      }
+    }
+    throw new Error(`下载数据文件 ${info.name} 失败：${(lastError && lastError.message) || lastError}`);
+  }
+
+  function parseEventBonusesJson(text) {
+    const data = JSON.parse(String(text || ""));
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.events)) return data.events;
+    throw new Error("活动牵绊表格式不正确");
+  }
+
+  async function readDataText(name) {
+    const fs = getFilesystem();
+    if (!fs) return "";
+    try {
+      const res = await fs.readFile({ path: name, directory: "DATA", encoding: "utf8" });
+      return res && typeof res.data === "string" ? res.data : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function writeDataText(name, text) {
+    const fs = getFilesystem();
+    if (!fs) throw new Error("安卓文件系统不可用");
+    await fs.writeFile({
+      path: name,
+      directory: "DATA",
+      data: String(text),
+      encoding: "utf8",
+      recursive: true,
+    });
+  }
+
+  async function readStaticMarker() {
+    const text = await readDataText(STATIC_MARKER_FILE);
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function loadActiveEventBonuses() {
+    try {
+      if (usesUpdatedStatic) {
+        const text = await readDataText(STATIC_EVENT_FILE);
+        if (text) return parseEventBonusesJson(text);
+      }
+      const resp = await fetch("./db/event_bond_bonus.json", { cache: "no-store" });
+      if (!resp.ok) return [];
+      return parseEventBonusesJson(await resp.text());
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /** 启动时：若 DATA 里的更新数据属于「当前这个 APK」，就用它；否则回落到随包数据。 */
+  async function tryLoadUpdatedStatic(SQL) {
+    const fs = getFilesystem();
+    if (!fs) return null;
+    const marker = await readStaticMarker();
+    if (!marker || marker.buildId !== APK_BUILD_ID || !marker.revision) {
+      if (marker && marker.buildId && marker.buildId !== APK_BUILD_ID) {
+        pushDiag("info", "检测到新版安装包：改用随包游戏数据");
+      }
+      return null;
+    }
+    try {
+      const res = await fs.readFile({ path: GAME_DB_FILE_IN_APP, directory: "DATA" });
+      if (!res || typeof res.data !== "string" || !res.data) return null;
+      const bytes = base64ToBytes(res.data);
+      const probe = new SQL.Database(bytes);
+      try {
+        const res2 = probe.exec("SELECT COUNT(*) FROM servants");
+        const count = (res2 && res2[0] && res2[0].values && res2[0].values[0] && res2[0].values[0][0]) || 0;
+        if (!count) throw new Error("静态库为空");
+      } finally {
+        probe.close();
+      }
+      return { bytes, revision: String(marker.revision) };
+    } catch (err) {
+      pushDiag("warn", "读取应用内更新过的游戏数据失败，改用随包数据：" + ((err && err.message) || err));
+      return null;
+    }
+  }
+
+  /** 把 source 的 7 张实时静态表和静态元数据复制进 target（先清后写，事务内）。 */
+  function applyLiveStaticTables(target, source, schema) {
+    const live = schema.STATIC_TABLES.filter((t) => !t.startsWith("pillar_"));
+    const esc = (v) => String(v).replace(/'/g, "''");
+    target.exec("BEGIN");
+    try {
+      for (const table of live) {
+        if (staticTableExists(target, table)) target.exec('DELETE FROM main."' + table + '"');
+      }
+      for (const table of live.slice().reverse()) {
+        if (!staticTableExists(target, table) || !staticTableExists(source, table)) continue;
+        const targetCols = listTableColumns(target, table);
+        const sourceCols = listTableColumns(source, table);
+        const shared = targetCols.filter((c) => sourceCols.indexOf(c) >= 0);
+        if (!shared.length) continue;
+        const payload = readTableRows(source, table, shared);
+        insertTableRows(target, table, payload);
+      }
+      for (const key of schema.STATIC_META_KEYS) {
+        target.exec("DELETE FROM main.app_meta WHERE key = '" + esc(key) + "'");
+      }
+      for (const key of schema.STATIC_META_KEYS) {
+        const value = readMetaValue(source, key);
+        if (!value) continue;
+        target.exec(
+          "INSERT OR REPLACE INTO main.app_meta(key, value) VALUES('" + esc(key) + "', '" + esc(value) + "')"
+        );
+      }
+      target.exec("COMMIT");
+    } catch (err) {
+      try {
+        target.exec("ROLLBACK");
+      } catch (_) {
+        /* 保留原始错误 */
+      }
+      throw err;
+    }
+  }
+
+  async function androidCheckDataUpdate() {
+    try {
+      const got = await fetchDataManifest();
+      const available = got.manifest.revision !== activeDataRevision;
+      const localUpdatedAt = window.__fgoDb ? readMetaValue(window.__fgoDb, "updated_at") : "";
+      return {
+        status: available ? "update_available" : "no_change",
+        updated: false,
+        update_available: available,
+        region: got.manifest.region || "JP",
+        local_etag: activeDataRevision,
+        remote_etag: got.manifest.revision,
+        local_updated_at: localUpdatedAt,
+        remote_generated_at: got.manifest.generatedAt || "",
+        reasons: available ? ["游戏数据有更新"] : [],
+        message: available ? "游戏数据有更新" : "数据已经是最新版本",
+      };
+    } catch (err) {
+      const message = (err && err.message) || String(err);
+      pushDiag("warn", "检查数据更新失败：" + message);
+      throw new Error(message);
+    }
+  }
+
+  /** 下载并应用数据包：校验 → 写 DATA → 覆盖内存运行库中的实时静态表（个人表不动）。 */
+  async function androidUpdateData() {
+    if (dataUpdateBusy) throw new Error("正在更新数据，请稍候");
+    if (tsPending) throw new Error("正在计算，请先等待计算结束或停止后再更新数据");
+    const SQL = window.__fgoSql;
+    const schema = window.__fgoSchema;
+    const fs = getFilesystem();
+    if (!SQL || !schema || !fs) throw new Error("本地数据库还没就绪");
+    dataUpdateBusy = true;
+    const startedAt = Date.now();
+    let fresh = null;
+    try {
+      pushDiag("info", "开始从云端更新游戏数据");
+      emitProgress("正在检查数据更新...");
+      emitProgress("正在获取最新数据清单...");
+      const got = await fetchDataManifest();
+      const manifest = got.manifest;
+      emitProgress("正在下载游戏数据 0%");
+      const gameDbBytes = await fetchDataFile(got.bases, manifest, "gameDb", (pct) =>
+        emitProgress(`正在下载游戏数据 ${pct}%`),
+      );
+      const eventBytes = await fetchDataFile(got.bases, manifest, "eventBondBonus");
+      const eventText = new TextDecoder("utf-8").decode(eventBytes);
+      const eventBonuses = parseEventBonusesJson(eventText);
+
+      fresh = new SQL.Database(gameDbBytes);
+      if (!staticTableExists(fresh, "servants") || !staticTableExists(fresh, "crafts")) {
+        throw new Error("数据包缺少静态表");
+      }
+      for (const table of schema.USER_TABLES) {
+        if (staticTableExists(fresh, table)) throw new Error("数据包异常：混入了个人表");
+      }
+      const servantCount = Number(oneValue(fresh, "SELECT COUNT(*) FROM servants") || 0);
+      const craftCount = Number(oneValue(fresh, "SELECT COUNT(*) FROM crafts") || 0);
+      if (!servantCount || !craftCount) throw new Error("数据包为空（从者/礼装数量为 0）");
+
+      emitProgress("正在写入本地数据...");
+      // 以当前静态库为基底，只替换「更新数据会改写的 7 张表 + 静态元数据」；
+      // 柱子战的冻结表保留本机 APK 带来的那份（与桌面端 update 只改实时表一致）。
+      const merged = new SQL.Database(window.__fgoGameBytes);
+      let mergedBytes;
+      try {
+        applyLiveStaticTables(merged, fresh, schema);
+        mergedBytes = merged.export();
+      } finally {
+        try {
+          merged.close();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+
+      // 先让旧 marker 失效；任何一步中断，下次启动都回到随包数据而不是半更新状态。
+      await writeDataText(STATIC_MARKER_FILE, "");
+      await fs.writeFile({
+        path: GAME_DB_FILE_IN_APP,
+        directory: "DATA",
+        data: bytesToBase64(mergedBytes),
+        recursive: true,
+      });
+      await writeDataText(STATIC_EVENT_FILE, eventText);
+      await writeDataText(
+        STATIC_MARKER_FILE,
+        JSON.stringify({
+          schema: 1,
+          buildId: APK_BUILD_ID,
+          revision: manifest.revision,
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+
+      applyLiveStaticTables(window.__fgoDb, fresh, schema);
+      window.__fgoGameBytes = mergedBytes;
+      window.__fgoGameDbFile = GAME_DB_FILE_IN_APP;
+      usesUpdatedStatic = true;
+      activeDataRevision = manifest.revision;
+
+      const result = {
+        status: "success",
+        updated: true,
+        region: manifest.region || "JP",
+        revision: manifest.revision,
+        generated_at: manifest.generatedAt || "",
+        servants: servantCount,
+        crafts: craftCount,
+        event_bonus_events: eventBonuses.length,
+        game_db_bytes: mergedBytes.length,
+      };
+      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+      emitProgress("数据更新完成");
+      pushDiag("info", `游戏数据更新完成：revision=${manifest.revision} 用时 ${elapsed}s`);
+      return result;
+    } catch (err) {
+      const message = (err && err.message) || String(err);
+      pushDiag("error", "游戏数据更新失败：" + message);
+      throw new Error(message);
+    } finally {
+      if (fresh) {
+        try {
+          fresh.close();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      dataUpdateBusy = false;
+    }
+  }
+
+  /** 把内存库写回应用数据目录（只写个人库；静态数据随包或单独保存在 DATA/game.db） */
   let saveTimer = null;
   async function persistNow(dbOverride) {
     const fs = getFilesystem();
@@ -1108,12 +1526,21 @@
     const SQL = await window.initSqlJs({ locateFile: (file) => "./vendor/sqljs/" + file });
     // 结构定义与桌面共用一份（shared/storage/schema.mjs）
     const schema = await import("../../../shared/storage/schema.mjs");
-    const gameBytes = await loadPackageBytes();
+    const packageBytes = await loadPackageBytes();
+    let gameBytes = packageBytes;
+    // 应用内「更新数据」的结果优先（仅当它仍属于当前 APK）；装新版 APK 后自动回到随包数据。
+    const updatedStatic = await tryLoadUpdatedStatic(SQL);
+    if (updatedStatic) {
+      gameBytes = updatedStatic.bytes;
+      activeDataRevision = updatedStatic.revision;
+      usesUpdatedStatic = true;
+      pushDiag("info", `游戏数据：使用应用内更新版本（${String(updatedStatic.revision).slice(0, 12)}…）`);
+    }
     const personalBytes = await loadPersonalBytes();
     const db = await buildRuntimeDb(SQL, schema, gameBytes, personalBytes);
     window.__fgoDb = db;
     window.__fgoSql = SQL;
-    // 引擎只读静态数据：直接拿随包 game.db 的字节，不再导出整库
+    // 引擎只读静态数据：直接拿静态 game.db 的字节，不再导出整库
     window.__fgoGameBytes = gameBytes;
     window.__fgoSchema = schema;
     window.__fgoGameDbFile = GAME_DB_FILE_IN_APP;
@@ -1137,19 +1564,8 @@
         dbPath: DB_FILE_IN_APP,
         version: window.__FGO_APP_VERSION || "",
         platformName: "android",
-        getEventBondBonuses: async () => {
-          // 安卓端：活动牵绊表随包发布，直接从 www 根目录取（桌面端由主进程读 db 目录）
-          try {
-            const resp = await fetch("./db/event_bond_bonus.json", { cache: "no-store" });
-            if (!resp.ok) return [];
-            const data = await resp.json();
-            if (Array.isArray(data)) return data;
-            if (data && Array.isArray(data.events)) return data.events;
-            return [];
-          } catch (_) {
-            return [];
-          }
-        },
+        // 应用内更新过的活动牵绊表在 DATA；没有就用随包那份。
+        getEventBondBonuses: () => loadActiveEventBonuses(),
       },
     });
 

@@ -6105,6 +6105,15 @@ const App = {
      *  doneDetail 是"这一格做完之后该显示什么" —— 只改 status 不改 detail 会让界面出现
      *  「✅ 下载从者数据 / 开始下载...」这种自相矛盾的行（2026-10-25 用户截图指出）。 */
     initUpdateItems() {
+      // 安卓端更新的是项目预先重建好的数据包：清单 → 下载 → 写入，没有逐份拉 Atlas 的步骤。
+      if (this.isAndroidPlatform()) {
+        return [
+          { key: "check", label: "检查数据版本", status: "pending", detail: "", percent: null, doneDetail: "已连接数据源" },
+          { key: "download", label: "下载数据包", status: "pending", detail: "", percent: null, doneDetail: "下载完成" },
+          { key: "write", label: "写入本地数据", status: "pending", detail: "", percent: null, doneDetail: "写入完成" },
+          { key: "done", label: "完成", status: "pending", detail: "", percent: null, doneDetail: "更新完成" },
+        ];
+      }
       return [
         { key: "check", label: "检查更新", status: "pending", detail: "", percent: null, doneDetail: "已连接数据源" },
         { key: "servant_download", label: "下载从者数据", status: "pending", detail: "", percent: null, doneDetail: "下载完成" },
@@ -6155,6 +6164,29 @@ const App = {
 
       if (msg.includes("正在检查数据更新")) {
         this.setUpdateItem("check", "running", "正在连接数据源...");
+        return;
+      }
+      if (msg.includes("正在获取最新数据清单")) {
+        this.setUpdateItem("check", "running", "正在获取最新数据清单...");
+        return;
+      }
+      if (msg.includes("正在下载游戏数据")) {
+        // 安卓云端数据包：下载进度直接走这一步；桌面端的 nice_* 下载不在这里。
+        const downloadItem = this.updateItems.find((i) => i.key === "download");
+        if (!downloadItem) return;
+        if (downloadItem.status === "pending") markActiveDone();
+        const pm = msg.match(/(\d+)%/);
+        if (pm) {
+          const pct = Number(pm[1]);
+          this.setUpdateItem("download", "running", "下载中 " + pct + "%", pct);
+        } else {
+          this.setUpdateItem("download", "running", msg);
+        }
+        return;
+      }
+      if (msg.includes("正在写入本地数据")) {
+        markActiveDone();
+        this.setUpdateItem("write", "running", "正在写入本地数据库...");
         return;
       }
       if (msg.includes("网络：")) {
@@ -6251,15 +6283,10 @@ const App = {
         this.setUpdateItem(key, "running", rest);
       }
     },
-    /**
-     * 安卓端不提供「更新数据」：数据与头像一起随 APK 发布（见 PLATFORM-ROADMAP 的决策），
-     * 装新版就是更新数据。界面据此隐藏入口，方法里也各留一道保险。
-     */
     isAndroidPlatform() {
       return !!(this.info && this.info.platform === "android");
     },
     openUpdateModal() {
-      if (this.isAndroidPlatform()) return;
       this.updateTitle = "更新数据";
       this.updateModalVisible = true;
       if (!this.updateRunning && !this.updateItems.length) {
@@ -6356,7 +6383,6 @@ const App = {
      * 与「更新数据」拆成两个按钮：检查用来看值不值得更新，更新是无条件重建。
      */
     async runCheck(progressItemKey = "check") {
-      if (this.isAndroidPlatform()) return; // 安卓：数据随 APK 发布
       this.updateTitle = "更新数据";
       this.updateModalVisible = true;
       this.updateRunning = true;
@@ -6381,12 +6407,10 @@ const App = {
       }
     },
     /**
-     * 更新数据：**无条件全量重建**（要不要更新请先用「检查刷新」看一眼）。
-     * 安卓端不提供「更新数据」：数据与头像一起随 APK 发布（见 PLATFORM-ROADMAP 的决策），
-     * 界面据此隐藏入口，方法里也各留一道保险。
+     * 更新数据：**无条件下载/重建**（要不要更新请先用「检查刷新」看一眼）。
+     * 安卓端下载项目预先构建的数据包，桌面端仍由本地数据管线全量重建。
      */
     async runUpdate() {
-      if (this.isAndroidPlatform()) return; // 安卓：数据随 APK 发布，不提供联网更新
       this.updateModalVisible = true;
       this.updateTitle = "更新数据";
       this.updateRunning = true;
@@ -6736,7 +6760,7 @@ const App = {
         <button class="secondary" @click.stop="boxModalVisible = true">Box管理</button>
         <button class="secondary" @click.stop="exclusionModalVisible = true">排除管理</button>
         <button class="secondary" @click.stop="openCustomManager">自定义礼装</button>
-        <button v-if="!isAndroidPlatform()" class="secondary" @click.stop="openUpdateModal">更新数据</button>
+        <button class="secondary" @click.stop="openUpdateModal">更新数据</button>
         <!-- 设置必须能从界面进：安卓没有系统菜单，只能靠这个按钮（PC 端已挪到左上角「设置 ▾」） -->
         <button v-if="isAndroidPlatform()" class="secondary" @click.stop="openSettings()">设置</button>
         <!-- 使用说明：0.3.8 起两条平台都在工具栏给一级入口（桌面原来只有菜单 F1，新人找不到） -->

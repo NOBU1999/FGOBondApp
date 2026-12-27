@@ -5,7 +5,8 @@
 //  · 桌面有同步 fs；WebView Worker 只有异步的文件访问（走宿主桥）⇒ **压缩/解压一律 async**
 //    （桌面 内部仍是同步 zlib，只是包一层 Promise；网页用 CompressionStream）。
 //  · 计算链路只需要三件事：**读库字节**、**压缩/解压**、**加载 sql.js**。
-//    数据管线（更新数据）只在桌面提供，继续直接用 node:fs（安卓本来就不提供更新数据）。
+//    数据管线（下载 Atlas + 建库）只在桌面由引擎执行，继续直接用 node:fs；
+//    安卓的「更新数据」改为下载云端预建的静态数据包（不走这里的建库管线）。
 import type { CalculationRequest } from "./models.ts";
 
 export interface SqlJsOptions {

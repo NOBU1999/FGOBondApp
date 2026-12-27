@@ -1,0 +1,67 @@
+name: Refresh game data
+
+on:
+  schedule:
+    # 每 6 小时尝试一次（错开整点）；GitHub 的定时任务可能延迟。
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-game-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read previous data branch
+        run: |
+          set -euo pipefail
+          mkdir -p data-build/out
+          git fetch --depth=1 origin data:refs/remotes/origin/data
+          git rev-parse origin/data > data-build/previous-commit.txt
+          git show origin/data:game.db > data-build/seed.db
+          git show origin/data:manifest.json > data-build/previous-manifest.json
+
+      - name: Rebuild data with the desktop pipeline
+        run: node scripts/build_data_release.mjs --seed data-build/seed.db --out data-build/out
+
+      - name: Decide whether anything changed
+        id: changed
+        run: |
+          set -euo pipefail
+          if node -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync('data-build/previous-manifest.json','utf8'));const b=JSON.parse(fs.readFileSync('data-build/out/manifest.json','utf8'));process.exit(a.revision===b.revision?0:1);"; then
+            echo "revision unchanged"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "revision changed"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish data branch
+        if: steps.changed.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OLD_SHA=$(cat data-build/previous-commit.txt)
+          cd data-build/out
+          git init -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add game.db event_bond_bonus.json manifest.json
+          git commit -m "chore(data): refresh game data"
+          git push --force-with-lease="refs/heads/data:${OLD_SHA}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/data
