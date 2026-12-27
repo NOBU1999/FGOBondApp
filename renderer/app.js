@@ -582,6 +582,9 @@ const App = {
       // 同分礼装（单格替换）：rank → { "位置#0/1": 礼装 id }；以及当前展开的礼装下拉
       craftOverride: {},
       craftAltOpen: null,
+      // 结果详情的牵绊模拟：rank → 已模拟把数（只影响显示，不写回 Box；按当前显示的阵容/礼装算）
+      bondSimInput: 1,
+      bondSimulation: {},
       simpleExcludedServants: [],
       currentPage: 1,
       pageSize: 50,
@@ -2540,10 +2543,12 @@ const App = {
       const s = this.servantMap[member.servantId];
       return member.name || (s ? s.name : "") || member.servantId;
     },
-    resultBondInfo(member) {
+    resultBondInfo(member, result) {
       if (!member || member.isSupport) return null;
       const s = this.servantMap[member.servantId];
-      return s ? this.servantBondInfo(s) : null;
+      if (!s) return null;
+      const sim = this.bondSimulationFor(result, member);
+      return this.servantBondInfo(s, sim || null);
     },
     memberCraftsText(member) {
       return this.resultCraftItems(member)
@@ -2751,10 +2756,22 @@ const App = {
         alert("复制失败：" + (e && e.message ? e.message : String(e)));
       }
     },
-    servantBondInfo(s) {
+    servantBondInfo(s, sim = null) {
       if (!s) return null;
       const b = this.box[s.id];
       if (!b || !b.checked) return null;
+      if (sim) {
+        const rank = Number(sim.bondRank || 0);
+        if (rank <= 0) return null;
+        const max = Number(sim.bondMaxRank || 0) || Math.max(rank, 10);
+        return {
+          rank,
+          max,
+          text: `${rank}/${max}`,
+          kind: b.maxBond ? (b.switch1 ? "active" : "full") : "",
+          simulated: true,
+        };
+      }
       let rank = Number(b.bondRank || 0);
       let max = Number(b.bondMaxRank || 0);
       // 旧数据/手动只有满绊标记时：按现有“满绊类型”给出可显示的上限
@@ -4410,13 +4427,93 @@ const App = {
       }
       return Array.isArray(growth) ? growth : null;
     },
+    /** 结果详情「一键完成 N 把」的模拟把数；0=未模拟 */
+    bondSimCount(result) {
+      const v = Number(this.bondSimulation && this.bondSimulation[Number(result && result.rank)]);
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+    },
+    bondSimInputNumber() {
+      const n = Math.floor(Number(this.bondSimInput));
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    },
+    applyBondSimulation(result) {
+      const rank = Number(result && result.rank);
+      const n = this.bondSimInputNumber();
+      if (!(rank > 0) || !(n > 0)) return;
+      this.bondSimulation = { ...(this.bondSimulation || {}), [rank]: n };
+    },
+    clearBondSimulation(result) {
+      const rank = Number(result && result.rank);
+      if (!rank) return;
+      const next = { ...(this.bondSimulation || {}) };
+      delete next[rank];
+      this.bondSimulation = next;
+    },
+    /**
+     * 模拟「当前显示的这支队完成 n 把」后某位从者的牵绊进度。
+     * 每场点数取当前显示成员的 bonusDetail.bondPoints（同分队伍 / 同分礼装重算后的值）；
+     * 只读 Box 起点，不写回。没有当前等级/剩余点数或每场收益为 0 时返回 null（按原样显示）。
+     */
+    bondSimulationFor(result, member) {
+      const n = this.bondSimCount(result);
+      if (!(n > 0) || !member || member.isSupport) return null;
+      const b = this.box && this.box[member.servantId];
+      if (!b) return null;
+      const perBattle = Number(member.bonusDetail && member.bonusDetail.bondPoints) || 0;
+      if (!(perBattle > 0)) return null;
+      if (b.bondRemain === null || b.bondRemain === undefined || b.bondRemain === "") return null;
+      let rank = Number(b.bondRank || 0);
+      let remain = Number(b.bondRemain);
+      if (!Number.isFinite(rank) || !Number.isFinite(remain) || remain < 0) return null;
+      let max = Number(b.bondMaxRank || 0);
+      if (!(max > 0) && b.maxBond) max = b.switch1 ? 15 : 10;
+      const growth = this.bondGrowthOf(member.servantId);
+      let left = Math.floor(n * perBattle);
+      let capped = max > 0 && rank >= max;
+      if (capped) remain = 0;
+      while (left > 0 && !capped) {
+        const need = remain;
+        if (left < need) {
+          remain -= left;
+          left = 0;
+          break;
+        }
+        left -= need;
+        rank += 1;
+        if (max > 0 && rank >= max) {
+          capped = true;
+          remain = 0;
+          break;
+        }
+        const g = growth ? Number(growth[rank]) : NaN;
+        if (!(g > 0) || !Number.isFinite(g)) {
+          remain = 0;
+          break;
+        }
+        remain = g;
+      }
+      return {
+        bondRank: rank,
+        bondRemain: remain,
+        bondMaxRank: max > 0 ? max : Math.max(rank, 10),
+        capped,
+        simulated: true,
+      };
+    },
+    /** 详情里「模拟后 …」的一行文字 */
+    bondSimulatedLabel(result, member) {
+      const s = this.bondSimulationFor(result, member);
+      if (!s) return "";
+      if (s.capped) return `${s.bondRank}/${s.bondMaxRank}（已达上限）`;
+      return `${s.bondRank}/${s.bondMaxRank}，距下一级 ${this.formatBondNumber(Math.max(0, Math.floor(s.bondRemain)))} 点`;
+    },
     /** 当前「升到 N 级还差几把」的累计目标：默认 10 级，开启 0~9 级累计后为 9 级 */
     bondRemainTargetLevel() {
       return this.resultSettings && this.resultSettings.bondRemainToNine ? 9 : 10;
     },
-    /** 距离目标等级牵绊还差多少点；低于目标且上限允许时，当前等级剩余 + 后续各级需求 */
-    bondRemainToTargetPoints(id, target) {
-      const b = this.box && this.box[id];
+    /** 距离目标等级牵绊还差多少点；低于目标且上限允许时，当前等级剩余 + 后续各级需求。state 用于模拟后的进度 */
+    bondRemainToTargetPoints(id, target, state = null) {
+      const b = state || (this.box && this.box[id]);
       if (!b) return null;
       const rank = Number(b.bondRank || 0);
       const max = Number(b.bondMaxRank || 0);
@@ -4448,13 +4545,14 @@ const App = {
       if (!(points > 0)) return null;
       const b = this.box && this.box[m.servantId];
       if (!b) return null;
-      const rank = Number(b.bondRank || 0);
-      const max = Number(b.bondMaxRank || 0);
+      const state = this.bondSimulationFor(r, m) || b;
+      const rank = Number(state.bondRank || 0);
+      const max = Number(state.bondMaxRank || 0);
       if (rank > 0 && max > 0 && rank >= max) return null;
       const target = this.bondRemainTargetLevel();
-      let remain = this.bondRemainToTargetPoints(m.servantId, target);
+      let remain = this.bondRemainToTargetPoints(m.servantId, target, state);
       if (remain === null) {
-        const raw = b.bondRemain;
+        const raw = state.bondRemain;
         if (raw === null || raw === undefined || raw === "") return null;
         remain = Number(raw);
         if (!(remain > 0)) return null;
@@ -4467,7 +4565,8 @@ const App = {
       const runs = this.bondRemainRuns(r, m);
       if (runs === null) return "";
       const target = this.bondRemainTargetLevel();
-      const cumulative = this.bondRemainToTargetPoints(m.servantId, target) !== null;
+      const state = this.bondSimulationFor(r, m) || (this.box && this.box[m.servantId]);
+      const cumulative = !!state && this.bondRemainToTargetPoints(m.servantId, target, state) !== null;
       return (cumulative ? `升到 ${target} 级牵绊还差 ` : "距离牵绊升级还差 ") + runs + " 把";
     },
     toggleSwitch2(id) {
@@ -5696,6 +5795,7 @@ const App = {
       // 旧存档的同分替补没有按自动冠位校验过：打开时先剔除不合法的条目（新引擎结果已自带校验）
       this.sanitizeSameScoreCrown(rows, saved.request || null);
       this.results = plainClone(rows);
+      this.bondSimulation = {};
       this.lastSearchStats = bundle.stats || null;
       this.lastResultSnapshot = {
         results: plainClone(rows),
@@ -5733,6 +5833,7 @@ const App = {
       this.sameScoreExpanded = {};
       this.craftOverride = {};
       this.craftAltOpen = null;
+      this.bondSimulation = {};
       this.compareSelectedRanks = [];
       this.compareVisible = false;
       this.currentPage = 1;
@@ -6378,6 +6479,7 @@ const App = {
         this.results = allResults;
         this.craftOverride = {};
         this.craftAltOpen = null;
+        this.bondSimulation = {};
         this.totalCandidates = result.totalCandidates || this.results.length;
         this.lastSearchStats = {
           elapsed: result._elapsed,
@@ -7599,11 +7701,11 @@ const App = {
                 <div v-else class="mini-avatar fallback">{{ (m.name || '?').charAt(0) }}</div>
                 <div class="mini-stage">{{ stageNumber(m.stage) }}</div>
                 <div
-                  v-if="resultBondInfo(m)"
+                  v-if="resultBondInfo(m, r)"
                   class="bond-badge mini-bond-badge"
-                  :class="resultBondInfo(m).kind"
-                  :title="'牵绊 ' + resultBondInfo(m).text + '（阶段：' + resultMemberStage(m) + '）'"
-                >{{ resultBondInfo(m).text }}</div>
+                  :class="resultBondInfo(m, r).kind"
+                  :title="(resultBondInfo(m, r).simulated ? '模拟牵绊 ' : '牵绊 ') + resultBondInfo(m, r).text + '（阶段：' + resultMemberStage(m) + '）'"
+                >{{ resultBondInfo(m, r).text }}</div>
                 <div v-if="m.isSupport" class="mini-support">助战</div>
                 <div v-if="m.isFixed" class="mini-fixed">🔒</div>
                 <div v-if="m.isCrown" class="mini-crown-star" title="冠位从者位">✴</div>
@@ -7658,6 +7760,15 @@ const App = {
               <div class="summary-item"><span class="label">Cost 使用</span><span class="value">{{ resultCostUsed(r) }}/{{ costLimit }}</span></div>
               <div class="summary-item"><span class="label">基础牵绊</span><span class="value">{{ formatBondNumber(r.baseBond || 0) }}</span></div>
               <div v-if="r.maxBondStats && r.maxBondStats.count" class="summary-item"><span class="label">满绊共享加成</span><span class="value">{{ r.maxBondStats.count }} 人 × 25%</span></div>
+            </div>
+            <div v-if="showsBondPoints(r)" class="filters" style="margin:0 0 10px;align-items:center">
+              <span class="text-muted">模拟把数</span>
+              <input type="number" min="1" step="1" style="width:84px" v-model.number="bondSimInput" @keyup.enter="applyBondSimulation(r)" aria-label="模拟完成的把数" />
+              <span class="text-muted">把</span>
+              <button class="secondary" :disabled="bondSimInputNumber() <= 0" @click="applyBondSimulation(r)">一键完成 {{ bondSimInputNumber() }} 把</button>
+              <button v-if="bondSimCount(r) > 0" class="secondary" @click="clearBondSimulation(r)">清除模拟</button>
+              <span v-if="bondSimCount(r) > 0" class="text-muted">已模拟完成 {{ bondSimCount(r) }} 把（当前显示的阵容）</span>
+              <span class="text-muted">仅模拟显示，不改 Box；需先填写当前牵绊等级、上限与剩余点数</span>
             </div>
             <table class="detail-table">
               <thead>
@@ -7729,6 +7840,7 @@ const App = {
                     <template v-if="!m.isSupport && m.bonusDetail">
                       <div style="font-weight:700;color:var(--ok)">x{{ m.bonusDetail.totalMultiplier.toFixed(3) }}</div>
                       <div v-if="showsBondPoints(r)" class="text-muted">≈{{ formatBondNumber(m.bonusDetail.bondPoints) }} 绊</div>
+                      <div v-if="bondSimulatedLabel(r, m)" class="text-muted">模拟后 {{ bondSimulatedLabel(r, m) }}</div>
                       <div v-if="bondRemainText(r, m)" class="text-muted">{{ bondRemainText(r, m) }}</div>
                     </template>
                   </td>
