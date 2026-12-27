@@ -524,6 +524,7 @@ const App = {
         autoExpandFirst: false,
         showSearchStats: false,
         showBonusFormula: false,
+        showServantClass: false,
         hideEmptyCraftSlots: false,
         hideSupport: false,
         compareMode: false,
@@ -2828,6 +2829,18 @@ const App = {
     resultMemberClass(member) {
       const s = member && this.servantMap[member.servantId];
       return s ? s.class : "";
+    },
+    /** 头像左上角的职阶图标：1~2 星铜卡、3 星银卡、4~5 星金卡（Beast 的其它形态共用兽阶图标） */
+    servantClassIcon(servantId) {
+      const s = this.servantMap && this.servantMap[Number(servantId)];
+      if (!s) return "";
+      const raw = String(s.class || "");
+      const alias = { beastEresh: "Beast", unBeastOlgaMarie: "Beast" };
+      const key = alias[raw] || CLASSES.find((c) => c.toLowerCase() === raw.toLowerCase());
+      if (!key) return "";
+      const rarity = Number(s.rarity) || 0;
+      const tier = rarity >= 4 ? "gold" : rarity === 3 ? "silver" : "bronze";
+      return `./assets/class-icons/${tier}-${key}.png`;
     },
     resultBonusParts(member) {
       if (!member || member.isSupport || !member.bonusDetail) return [];
@@ -6715,7 +6728,7 @@ const App = {
         <div v-for="(slot, i) in slots" :key="i" class="slot-col" :class="{ 'slot-support': slot.isSupport, 'slot-crown': crownModeOn && slot.isCrown }">
           <div
             class="cell cell-servant"
-            :class="{ empty: !slot.servantId, support: slot.isSupport, 'drag-over': dragOverSlot === i && dragState.type === 'servant' }"
+            :class="{ empty: !slot.servantId, support: slot.isSupport, 'with-class-badge': resultSettings.showServantClass && !!servantClassIcon(slot.servantId), 'drag-over': dragOverSlot === i && dragState.type === 'servant' }"
             :draggable="!!slot.servantId"
             @click="openOverlay(i, 'servant')"
             @contextmenu="openContextMenu($event, i, 'servant')"
@@ -6725,6 +6738,13 @@ const App = {
             @drop.prevent="onSlotDrop($event, i)"
           >
             <template v-if="slot.servantId">
+              <img
+                v-if="resultSettings.showServantClass && servantClassIcon(slot.servantId)"
+                :src="servantClassIcon(slot.servantId)"
+                class="class-badge cell-class-badge"
+                alt=""
+                :title="'职阶：' + (slotServant(slot).class || '')"
+              />
               <img
                 v-if="!avatarMissingSet.has(String(slot.servantId))"
                 :src="avatarPath(slot.servantId)"
@@ -7071,6 +7091,12 @@ const App = {
                       :title="m.name + '（' + m.posLabel + '）' + (m.craftName ? '｜主礼装：' + m.craftName : '') + (m.secondCraftName ? '｜第二礼装位：' + m.secondCraftName : '')"
                     >
                       <img
+                        v-if="resultSettings.showServantClass && servantClassIcon(m.servantId)"
+                        :src="servantClassIcon(m.servantId)"
+                        class="class-badge same-score-class-badge"
+                        alt=""
+                      />
+                      <img
                         v-if="!avatarMissingSet.has(String(m.servantId))"
                         :src="avatarPath(m.servantId)"
                         alt=""
@@ -7104,6 +7130,12 @@ const App = {
                       :title="m.name + '（' + m.posLabel + '）' + (m.craftName ? '｜主礼装：' + m.craftName : '') + (m.secondCraftName ? '｜第二礼装位：' + m.secondCraftName : '')"
                     >
                       <img
+                        v-if="resultSettings.showServantClass && servantClassIcon(m.servantId)"
+                        :src="servantClassIcon(m.servantId)"
+                        class="class-badge same-score-class-badge"
+                        alt=""
+                      />
+                      <img
                         v-if="!avatarMissingSet.has(String(m.servantId))"
                         :src="avatarPath(m.servantId)"
                         alt=""
@@ -7130,7 +7162,8 @@ const App = {
           </div>
           <div class="result-board">
             <div v-for="m in visibleResultTeam(r)" :key="m.position" class="result-col">
-              <div class="mini-cell mini-servant" :class="{ support: m.isSupport, fixed: m.isFixed, crown: m.isCrown }" @contextmenu="openResultContext($event, r, m, 'servant')">
+              <div class="mini-cell mini-servant" :class="{ support: m.isSupport, fixed: m.isFixed, crown: m.isCrown, 'with-class-badge': resultSettings.showServantClass && !!servantClassIcon(m.servantId) }" @contextmenu="openResultContext($event, r, m, 'servant')">
+                <img v-if="resultSettings.showServantClass && servantClassIcon(m.servantId)" :src="servantClassIcon(m.servantId)" class="class-badge mini-class-badge" alt="" :title="'职阶：' + (resultMemberClass(m) || '')" />
                 <img v-if="!avatarMissingSet.has(String(m.servantId))" :src="avatarPath(m.servantId)" class="mini-avatar" alt="" @error="markAvatarBroken(m.servantId)" />
                 <div v-else class="mini-avatar fallback">{{ (m.name || '?').charAt(0) }}</div>
                 <div class="mini-stage">{{ stageNumber(m.stage) }}</div>
@@ -8208,6 +8241,10 @@ const App = {
           <label class="settings-row">
             <input type="checkbox" v-model="resultSettings.showBonusFormula" @change="persistResultSettings" />
             <span>在详情里显示成员加成计算式</span>
+          </label>
+          <label class="settings-row">
+            <input type="checkbox" v-model="resultSettings.showServantClass" @change="persistResultSettings" />
+            <span>在编队和结果界面显示从者职阶</span>
           </label>
           <label class="settings-row">
             <input type="checkbox" v-model="resultSettings.hideEmptyCraftSlots" @change="persistResultSettings" />
