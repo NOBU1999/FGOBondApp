@@ -21,6 +21,7 @@ const DATA_METHODS = [
   "setGenericBondLimits",
   "setNonParticipatingCraftIds",
   "getCostumeNames",
+  "getCostumeKinds",
   "listServants",
   "getServant",
   "getStageTraits",

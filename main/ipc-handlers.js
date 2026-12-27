@@ -103,6 +103,7 @@ const SKIP_SCHEMA_METHODS = new Set([
   "getStageTraits",
   "getAllStageTraits",
   "getCostumeNames",
+  "getCostumeKinds",
   "listBondCrafts",
   "listAllCrafts",
   "getEventBondBonuses",

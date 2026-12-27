@@ -32,6 +32,7 @@ export const BRIDGE_CALL_ROUTES = {
   "staticData.getStageTraits": (b, a) => b.getStageTraits(a[0], a[1], a[2]),
   "staticData.getAllStageTraits": (b, a) => b.getAllStageTraits(a[0], a[1]),
   "staticData.getCostumeNames": (b) => b.getCostumeNames(),
+  "staticData.getCostumeKinds": (b) => b.getCostumeKinds(),
   "staticData.listCrafts": (b, a) => (a[0] ? b.listBondCrafts() : b.listAllCrafts()),
 
   // ---------------- Box ----------------

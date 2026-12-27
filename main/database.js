@@ -274,6 +274,10 @@ function getCostumeNames(db) {
   return getDomain(db).staticData.getCostumeNames();
 }
 
+function getCostumeKinds(db) {
+  return getDomain(db).staticData.getCostumeKinds();
+}
+
 function getServant(db, servantId) {
   return getDomain(db).staticData.getServant(servantId);
 }
@@ -465,6 +469,7 @@ module.exports = {
   listServants,
   getServant,
   getCostumeNames,
+  getCostumeKinds,
   getStageTraits,
   getAllStageTraits,
   listCrafts,

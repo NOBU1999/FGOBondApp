@@ -360,10 +360,11 @@ const App = {
       error: "",
       info: null,
       costumeNames: {},
+      costumeKinds: {}, // 灵衣类型：costumeId → "normal" | "simple"
       avatarBroken: [],
       localAvatars: {}, // 运行时补下来的头像（id -> data URL）
       avatarTried: {}, // 已经尝试补过的 id（避免反复请求）
-      avatarOverrides: {}, // 从者单独指定的头像阶段（id -> "1".."4" / "latest"），缺省跟随全局
+      avatarOverrides: {}, // 从者单独指定的头像（id -> "1".."4" / "costume_<id>"），缺省跟随全局
       avatarVariantUrls: {}, // 已读取的头像变体 data URL（`${id}:${variant}` -> data URL）
       avatarVariantFailed: {}, // 当前静态数据里还没下载到的变体（避免反复请求）
       avatarVariantRequestSeq: 0,
@@ -539,7 +540,7 @@ const App = {
         showSearchStats: false,
         showBonusFormula: false,
         showServantClass: false,
-        // 从者头像默认显示哪一阶段："1"~"4" 或 "latest"（最新灵衣；无灵衣时用第 4 阶段）
+        // 从者头像默认显示哪一阶段："1"~"4" 或 "latest"（最新普通灵衣，忽略简易；没有普通灵衣时用第 4 阶段）
         avatarStage: "1",
         hideEmptyCraftSlots: false,
         hideSupport: false,
@@ -958,7 +959,7 @@ const App = {
     // Android 原生 MainActivity 的返回键回调会调用它；返回 false 才允许系统退出
     window.__fgoHandleAndroidBack = () => this.handleAndroidBack();
     try {
-      const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, exclusions, accountInfo, crown, pillarCrown] = await Promise.all([
+      const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, costumeKinds, exclusions, accountInfo, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
         window.fgo.listServants(),
         window.fgo.listBondCrafts(),
@@ -967,6 +968,7 @@ const App = {
         window.fgo.getUserBox(),
         window.fgo.listUserTeams(),
         window.fgo.getCostumeNames(),
+        window.fgo.getCostumeKinds(),
         window.fgo.getExclusions(),
         window.fgo.listAccounts(),
         window.fgo.getCrownServants(),
@@ -982,6 +984,7 @@ const App = {
       this.genericCraftLimits = (info && info.genericCraftLimits) || {};
       this.nonParticipatingCraftIds = (info && info.nonParticipatingCraftIds) || [];
       this.costumeNames = costumeNames || {};
+      this.costumeKinds = costumeKinds || {};
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
@@ -3133,12 +3136,23 @@ const App = {
         const raw = localStorage.getItem("fgoBondApp.avatarOverrides"); // platform-ok 纯显示偏好，与 resultSettings 同用 localStorage
         const obj = raw ? JSON.parse(raw) : {};
         const clean = {};
+        let changed = false;
         if (obj && typeof obj === "object" && !Array.isArray(obj)) {
           for (const [id, val] of Object.entries(obj)) {
-            if (Number(id) > 0 && ["1", "2", "3", "4", "latest"].includes(val)) clean[String(Number(id))] = val;
+            const sid = Number(id);
+            if (!(sid > 0)) continue;
+            if (["1", "2", "3", "4"].includes(val) || /^costume_\d+$/.test(String(val))) {
+              clean[String(sid)] = val;
+            } else if (val === "latest") {
+              // 单个从者的「最新灵衣」选项已取消：旧值落到当前最新普通灵衣（同样跳过简易），下拉显示具体项。
+              const cid = this.servantLatestCostumeId(sid);
+              if (cid) clean[String(sid)] = `costume_${cid}`;
+              changed = true;
+            }
           }
         }
         this.avatarOverrides = clean;
+        if (changed) this.persistAvatarOverrides();
       } catch (_) {
         this.avatarOverrides = {};
       }
@@ -3152,21 +3166,36 @@ const App = {
     },
     servantAvatarPreference(id) {
       const v = this.avatarOverrides && this.avatarOverrides[String(id)];
-      return ["1", "2", "3", "4", "latest"].includes(v) ? v : "";
+      return ["1", "2", "3", "4"].includes(v) || /^costume_\d+$/.test(String(v)) ? v : "";
     },
-    /** 某位从者当前区服下的最后一件灵衣（ID 最大 = 最新） */
+    /** 某位从者当前区服下最新的一件普通灵衣（ID 最大；简易灵衣/眼镜灵衣不参与） */
     servantLatestCostumeId(id) {
       const s = this.servantMap && this.servantMap[id];
       let best = 0;
       for (const cid of (s && s.costumes) || []) {
         const n = Number(cid);
+        if ((this.costumeKinds && this.costumeKinds[String(n)]) === "simple") continue;
         if (Number.isFinite(n) && n > best) best = n;
       }
       return best;
     },
+    /** 从者设置里的头像选择：列出该从者全部灵衣（简易也列出并标注） */
+    servantAvatarCostumeOptions(id) {
+      const s = this.servantMap && this.servantMap[id];
+      return ((s && s.costumes) || []).map((cid) => {
+        const key = String(cid);
+        const name = this.costumeNames && this.costumeNames[key];
+        const base = name ? `灵衣：${name}` : `灵衣 ${cid}`;
+        return {
+          value: `costume_${cid}`,
+          label: (this.costumeKinds && this.costumeKinds[key]) === "simple" ? base + "（简易）" : base,
+        };
+      });
+    },
     /** 把「全局 / 单独」和「最新灵衣」解析成宿主认识的具体变体（1~4 / costume_<id>） */
     servantAvatarVariant(id) {
       const own = this.servantAvatarPreference(id);
+      if (own && own.startsWith("costume_")) return own;
       const stage = this.normalizeAvatarStageChoice(own || (this.resultSettings && this.resultSettings.avatarStage));
       if (stage === "latest") {
         const cid = this.servantLatestCostumeId(id);
@@ -3357,10 +3386,11 @@ const App = {
     },
     async setServantAvatarPreference(id, value) {
       const next = Object.assign({}, this.avatarOverrides || {});
-      if (["1", "2", "3", "4", "latest"].includes(value)) next[String(id)] = value;
+      if (["1", "2", "3", "4"].includes(value) || /^costume_\d+$/.test(String(value))) next[String(id)] = value;
       else delete next[String(id)];
       this.avatarOverrides = next;
       this.persistAvatarOverrides();
+      this.avatarVariantFailed = {};
       await this.refreshAvatarVariantUrls();
     },
     markAvatarBroken(id) {
@@ -4543,13 +4573,14 @@ const App = {
       this.applyBoxRows(userBox);
     },
     async reloadAllData() {
-      const [info, servants, bondCrafts, allCrafts, customCrafts, costumeNames, exclusions, eventBonuses, crown, pillarCrown] = await Promise.all([
+      const [info, servants, bondCrafts, allCrafts, customCrafts, costumeNames, costumeKinds, exclusions, eventBonuses, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
         window.fgo.listServants(),
         window.fgo.listBondCrafts(),
         window.fgo.listAllCrafts(),
         window.fgo.listCustomCrafts(),
         window.fgo.getCostumeNames(),
+        window.fgo.getCostumeKinds(),
         window.fgo.getExclusions(this.activeAccountId),
         window.fgo.getEventBondBonuses(),
         window.fgo.getCrownServants(this.activeAccountId),
@@ -4567,6 +4598,7 @@ const App = {
       await this.applyModeDataSource();
       this.otherCrafts = (this.allCrafts || []).filter((c) => c.craftType === "other");
       this.costumeNames = costumeNames || {};
+      this.costumeKinds = costumeKinds || {};
       this.excludedServants = (exclusions && exclusions.servants) || [];
       this.excludedCrafts = (exclusions && exclusions.crafts) || [];
       this.crownServantIds = (crown && crown.servants) || [];
@@ -8365,9 +8397,9 @@ const App = {
               <option value="2" :disabled="!avatarExpansionReady()">第 2 阶段</option>
               <option value="3" :disabled="!avatarExpansionReady()">第 3 阶段</option>
               <option value="4" :disabled="!avatarExpansionReady()">第 4 阶段</option>
-              <option value="latest" :disabled="!avatarExpansionReady()">最新灵衣</option>
+              <option v-for="opt in servantAvatarCostumeOptions(servantDetail.servantId)" :key="opt.value" :value="opt.value" :disabled="!avatarExpansionReady()">{{ opt.label }}</option>
             </select>
-            <div class="text-muted" style="margin-top:2px">单独设置优先于全局；「最新灵衣」对没有灵衣的从者显示第 4 阶段。</div>
+            <div class="text-muted" style="margin-top:2px">单独设置优先于全局；这里逐项列出该从者的全部灵衣（标「（简易）」的为简易灵衣）。全局「最新灵衣」会自动跳过简易灵衣。</div>
           </div>
           <div class="custom-fields-row">
             <div class="field">
@@ -8680,7 +8712,7 @@ const App = {
           </label>
           <div class="text-muted" style="margin:-4px 0 4px">
             显示在编队、Box、结果等处的从者头像。可以在「从者设置」里单独覆盖；
-            「最新灵衣」对没有灵衣的从者显示第 4 阶段。
+            「最新灵衣」会跳过简易灵衣，取最新的普通灵衣；没有普通灵衣时显示第 4 阶段。
           </div>
           <div class="text-muted" v-if="!avatarExpansionReady() && !avatarExpansion.downloading">
             要选第 2~4 阶段或最新灵衣，请先下载下面的头像扩展（第 1 阶段已随包提供）。

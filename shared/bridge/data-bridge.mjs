@@ -75,6 +75,7 @@ export function createDataBridge({ domain, platform = {} }) {
     getStageTraits: (servantId, stage, region) => staticData.getStageTraits(servantId, stage, region),
     getAllStageTraits: (servantId, region) => staticData.getAllStageTraits(servantId, region),
     getCostumeNames: () => staticData.getCostumeNames(),
+    getCostumeKinds: () => staticData.getCostumeKinds(),
     listBondCrafts: () => staticData.listCrafts(true),
     listAllCrafts: () => staticData.listCrafts(false),
     getEventBondBonuses: () => P.getEventBondBonuses(),

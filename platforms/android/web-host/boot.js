@@ -17,7 +17,7 @@
 (function () {
   "use strict";
 
-  // ---- 与 preload.js 完全一致的 37 个方法名 ----
+  // ---- 与 preload.js 完全一致的数据方法名 ----
   const DATA_METHODS = [
     "getAppInfo",
     "setServerRegion",
@@ -25,6 +25,7 @@
     "setGenericBondLimits",
     "setNonParticipatingCraftIds",
     "getCostumeNames",
+    "getCostumeKinds",
     "listServants",
     "getServant",
     "getStageTraits",

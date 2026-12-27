@@ -60,6 +60,22 @@ export function createStaticDataDomain({ sql }) {
     return result;
   }
 
+  /** 灵衣类型：costumeId → "normal" | "simple"。旧库还没补 kind 列时返回空对象，界面按全部普通处理。 */
+  function getCostumeKinds() {
+    let rows;
+    try {
+      rows = sql.all(
+        "SELECT costume_id AS costumeId, kind FROM servant_costumes WHERE kind IS NOT NULL AND kind <> ''"
+      );
+    } catch (err) {
+      if (/no such column: kind/i.test(String((err && err.message) || err))) return {};
+      throw err;
+    }
+    const result = {};
+    for (const r of rows) result[String(r.costumeId)] = r.kind;
+    return result;
+  }
+
   function getServant(servantId) {
     let row;
     try {
@@ -232,6 +248,7 @@ export function createStaticDataDomain({ sql }) {
   return {
     listServants,
     getCostumeNames,
+    getCostumeKinds,
     getServant,
     getStageTraits,
     getAllStageTraits,
