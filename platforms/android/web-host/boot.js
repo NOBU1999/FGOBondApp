@@ -123,6 +123,7 @@
         }
         if (msg.type === "progress") {
           emitProgress(msg.line);
+          noteCalcProgress(msg.line);
           return;
         }
         if (msg.type === "result") {
@@ -203,6 +204,31 @@
   const DIAG_MAX_LINES = 200;
   const diagLines = [];
   let diagSaveTimer = null;
+  let diagRestoredPromise = null;
+
+  /**
+   * 启动时把上一次会话的诊断日志读进内存。以前 diagLines 每次从空数组开始，第一次落盘
+   * 就把上一次闪退留下的日志整份覆盖掉了（用户 2026-12-27 反馈「闪退再打开完全重置」）。
+   * 只保留最近 200 行；新会话的行通过 unshift 排在旧行后面，落盘时一起写回。
+   */
+  function ensureDiagRestored() {
+    if (diagRestoredPromise) return diagRestoredPromise;
+    diagRestoredPromise = (async () => {
+      const fs = getFilesystem();
+      if (!fs) return;
+      try {
+        const res = await fs.readFile({ path: DIAG_FILE, directory: "DATA" });
+        if (res && typeof res.data === "string" && res.data) {
+          const oldLines = res.data.split(/\r?\n/).filter((s) => s.length > 0).slice(-DIAG_MAX_LINES);
+          if (oldLines.length) diagLines.unshift(...oldLines);
+          if (diagLines.length > DIAG_MAX_LINES) diagLines.splice(0, diagLines.length - DIAG_MAX_LINES);
+        }
+      } catch (_) {
+        /* 没有旧文件 / 读不到都当首次启动 */
+      }
+    })();
+    return diagRestoredPromise;
+  }
 
   function pushDiag(level, message) {
     let line;
@@ -219,8 +245,9 @@
 
   function scheduleDiagSave() {
     if (diagSaveTimer) return;
-    diagSaveTimer = setTimeout(() => {
+    diagSaveTimer = setTimeout(async () => {
       diagSaveTimer = null;
+      await ensureDiagRestored(); // 先读回旧日志再写，绝不能用新会话内容覆盖上一次的记录
       const fs = getFilesystem();
       if (!fs) return;
       try {
@@ -235,6 +262,42 @@
         /* ignore */
       }
     }, 800);
+  }
+
+  // 计算过程的工作记录：写进同一份持久化诊断日志。计算把 WebView 的 Worker 打崩时，
+  // 不会有 catch / onerror 可写；重启后至少能看到「开始计算 + 最后一次进度」。
+  let lastCalcDiagProgressAt = 0;
+  function calcBriefForDiag(payload) {
+    try {
+      const p = payload || {};
+      const parts = [
+        `mode=${p.mode || "normal"}`,
+        `box=${Array.isArray(p.box) ? p.box.length : "?"}`,
+        `sort=${p.sortMode || "-"}`,
+        `baseBond=${Number(p.baseBond || 0)}`,
+        `costLimit=${p.costLimit ?? "-"}`,
+        `topN=${p.topN ?? "-"}`,
+        `super=${Number(p.superMode || 0)}`,
+        `timeoutMs=${p.timeoutMs ?? "-"}`,
+      ];
+      if (p.strategy) parts.push(`strategy=${p.strategy}`);
+      if (p.searchOrder) parts.push(`searchOrder=${p.searchOrder}`);
+      if (p.neighborhood) parts.push(`neighborhood=${p.neighborhood}`);
+      return parts.join(" ");
+    } catch (_) {
+      return "";
+    }
+  }
+  function noteCalcProgress(line) {
+    try {
+      const now = Date.now();
+      if (now - lastCalcDiagProgressAt < 5000) return;
+      lastCalcDiagProgressAt = now;
+      const s = String(line == null ? "" : line).replace(/\s+/g, " ").trim().slice(0, 180);
+      if (s) pushDiag("info", "计算进度：" + s);
+    } catch (_) {
+      /* 诊断不能影响计算 */
+    }
   }
 
   window.addEventListener("error", (event) => {
@@ -627,6 +690,7 @@
 
   // ---- 诊断日志读取/清空（初始化失败时也能用，所以不走排队代理） ----
   api.getDiagnosticLog = async () => {
+    await ensureDiagRestored();
     const fs = getFilesystem();
     // 先强制刷一次：落盘是防抖的，直接读文件可能缺最新几行（而最新那几行往往就是要看的）
     if (fs) {
@@ -658,6 +722,7 @@
   };
 
   api.clearDiagnosticLog = async () => {
+    await ensureDiagRestored();
     diagLines.length = 0;
     const fs = getFilesystem();
     if (fs) {
@@ -1034,6 +1099,7 @@
   }
 
   async function init() {
+    await ensureDiagRestored(); // 先把上一次（可能是闪退前）的诊断日志读回来，后续才写入新会话
     if (typeof window.initSqlJs !== "function") {
       throw new Error("sql.js 未加载（vendor/sqljs/sql-wasm.js 缺失）");
     }
@@ -1103,10 +1169,16 @@
         throw new Error(`计算引擎不可用（${tsEngineFailure}）。请升级到新版，或卸载后重新安装安装包。`);
       }
       emitProgress("正在计算...");
+      lastCalcDiagProgressAt = 0;
+      const calcStartedAt = Date.now();
+      // 闪退时这段「开始计算」+ 下面的「计算进度」就是留在盘上的最后线索
+      pushDiag("info", `开始计算：${calcBriefForDiag(payload)}`);
       try {
-        return await tsCalculate(payload);
+        const result = await tsCalculate(payload);
+        pushDiag("info", `计算结束：status=${(result && result.status) || "success"} elapsed=${result && result._elapsed != null ? result._elapsed : "?"}s processed=${result && result._processed != null ? result._processed : "?"} rows=${((result && result.top20) || []).length} 总耗时=${((Date.now() - calcStartedAt) / 1000).toFixed(1)}s`);
+        return result;
       } catch (err) {
-        pushDiag("error", `引擎计算失败：${(err && err.message) || err}`);
+        pushDiag("error", `引擎计算失败（${((Date.now() - calcStartedAt) / 1000).toFixed(1)}s）：${(err && err.message) || err}`);
         throw err;
       }
     };
