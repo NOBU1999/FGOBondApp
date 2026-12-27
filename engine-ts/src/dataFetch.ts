@@ -18,6 +18,7 @@ import {
   initDb,
   setMeta,
   upsertCostumeName,
+  upsertCostumeKind,
   upsertCostumeTraits,
   upsertCostumeTraitsCn,
   upsertCraft,
@@ -1062,6 +1063,18 @@ export function isoSeconds(d: Date): string {
 export const COSTUME_NAME_SOURCE = "https://api.atlasacademy.io/raw/{region}/servant/{id}";
 const COSTUME_NAME_PREFIX = /^[^：:]{0,8}(?:灵衣|霊衣)[：:]/;
 
+/** 灵衣类型。更新时下载的 raw 里没有独立的类型字段，只能认名称前缀：
+ *  「簡易霊衣：…」= 简易灵衣；「メガネ霊衣：…」= 眼镜灵衣（本地先单独一类，不擅自并入简易）；
+ *  其余没有前缀的 = 普通灵衣。 */
+export type CostumeKind = "normal" | "simple" | "glasses";
+
+export function classifyCostumeKind(rawName: string): CostumeKind {
+  const s = String(rawName ?? "").trim();
+  if (/^(?:簡易|简易)(?:霊|灵)衣/.test(s)) return "simple";
+  if (/^(?:メガネ|眼鏡|眼镜)(?:霊|灵)衣/.test(s)) return "glasses";
+  return "normal";
+}
+
 /** 库里已出现灵衣的 (servant_id, costume_id) 对；onlyMissing 只留"还没中文名"的 */
 export function costumeNamePairs(db: any, onlyMissing: boolean): [number, number][] {
   const sql =
@@ -1081,7 +1094,10 @@ export function costumeNamePairs(db: any, onlyMissing: boolean): [number, number
     .map((r) => [parseInt(String(r["servant_id"]), 10), parseInt(String(r["costume_id"]), 10)]);
 }
 
-export async function fetchCostumeNames(sid: number, region: string): Promise<[Map<number, string>, number]> {
+export async function fetchCostumeNames(
+  sid: number,
+  region: string,
+): Promise<{ names: Map<number, string>; kinds: Map<number, CostumeKind>; bytes: number }> {
   const url = COSTUME_NAME_SOURCE.replace("{region}", region).replace("{id}", String(sid));
   assertNet();
   const resp = await httpRequest(url, { headers: { "User-Agent": "FGOBondApp local" }, timeoutMs: 30 * 1000 });
@@ -1090,15 +1106,33 @@ export async function fetchCostumeNames(sid: number, region: string): Promise<[M
   const data = JSON.parse(Buffer.from(buf).toString("utf8"));
   const idMap = (data?.mstSvtExtra?.costumeLimitSvtIdMap ?? {}) as Record<string, any>;
   const names = new Map<number, string>();
+  const kinds = new Map<number, CostumeKind>();
   for (const ent of Object.values(idMap)) {
     if (!ent || typeof ent !== "object") continue;
-    const cid = ent["battleCharaId"];
+    const cid = parseInt(String(ent["battleCharaId"] ?? ""), 10);
+    const rawName = String(ent["name"] ?? "").trim();
     let name = String(ent["name"] ?? ent["shortName"] ?? "").trim();
-    if (!cid || !name) continue;
+    if (!cid) continue;
+    // 必须在去前缀之前定类型：去掉「簡易霊衣：」/「メガネ霊衣：」后就再也看不出来了。
+    if (rawName) kinds.set(cid, classifyCostumeKind(rawName));
+    if (!name) continue;
     name = name.replace(COSTUME_NAME_PREFIX, "").trim();
-    if (name) names.set(parseInt(String(cid), 10), name);
+    if (name) names.set(cid, name);
   }
-  return [names, buf.length];
+  return { names, kinds, bytes: buf.length };
+}
+
+/** 还没标注类型的灵衣 (servant_id, costume_id)；老库升级后的首趟「更新数据」用。 */
+export function costumeKindPairs(db: any, onlyMissing = true): [number, number][] {
+  const sql =
+    "SELECT DISTINCT t.servant_id, t.costume_id, c.kind FROM servant_costume_traits t " +
+    "JOIN servants s ON s.id = t.servant_id AND s.collection_no > 0 " +
+    "LEFT JOIN servant_costumes c " +
+    "ON c.servant_id = t.servant_id AND c.costume_id = t.costume_id " +
+    "ORDER BY t.servant_id, t.costume_id";
+  return queryAll(db, sql)
+    .filter((r) => !onlyMissing || !String(r["kind"] ?? "").trim())
+    .map((r) => [parseInt(String(r["servant_id"]), 10), parseInt(String(r["costume_id"]), 10)]);
 }
 
 export interface CostumeOptions {
@@ -1146,9 +1180,13 @@ export async function refreshCostumeNames(opts: CostumeOptions = {}): Promise<Re
         if (sid === undefined) return;
         requests += 1;
         let names: Map<number, string>;
+        let kinds: Map<number, CostumeKind>;
         let nbytes: number;
         try {
-          [names, nbytes] = await fetchCostumeNames(sid, reg);
+          const got = await fetchCostumeNames(sid, reg);
+          names = got.names;
+          kinds = got.kinds;
+          nbytes = got.bytes;
           totalBytes += nbytes;
         } catch {
           errors += 1;
@@ -1158,15 +1196,17 @@ export async function refreshCostumeNames(opts: CostumeOptions = {}): Promise<Re
         const still: number[] = [];
         for (const cid of pending.get(sid) ?? []) {
           let name = names.get(cid) ?? "";
+          const kind = kinds.get(cid) ?? "";
           if (name && translate) {
             const cnName = translateJpName(name, "costume_names");
             // 译名表里没有对应中文 → 不留日文原名
             name = cnName === name ? "" : cnName;
           }
           if (name) {
-            upsertCostumeName(db, sid, cid, name);
+            upsertCostumeName(db, sid, cid, name, kind);
             filled += 1;
           } else {
+            if (kind) upsertCostumeKind(db, sid, cid, kind);
             still.push(cid);
           }
         }
@@ -1195,6 +1235,82 @@ export async function refreshCostumeNames(opts: CostumeOptions = {}): Promise<Re
     costume_name_errors: errors,
     costume_name_requests: requests,
     costume_name_still_missing: stillMissing,
+  };
+}
+
+/**
+ * 补灵衣类型标注。老库只存过去掉前缀的名字，升级后的首趟「更新数据」会重新取一遍 raw，
+ * 之后只对还没类型的（新增）灵衣发请求。类型只来自 raw 名称前缀，不从名字反推、不猜。
+ */
+export async function refreshCostumeKinds(opts: CostumeOptions = {}): Promise<Record<string, any>> {
+  const dbPath = opts.dbPath ?? dataCfg.dbPath;
+  const progress = opts.progress ?? null;
+  const db = await connectWrite(dbPath, opts.sqlFactory);
+  initDb(db);
+  db.run("BEGIN");
+  const pairs = costumeKindPairs(db, opts.onlyMissing ?? true);
+  const pending = new Map<number, number[]>();
+  for (const [sid, cid] of pairs) {
+    const arr = pending.get(sid) ?? [];
+    arr.push(cid);
+    pending.set(sid, arr);
+  }
+  const servantIds = [...pending.keys()].sort((a, b) => a - b);
+  let filled = 0;
+  let errors = 0;
+  let totalBytes = 0;
+  let requests = 0;
+
+  const COSTUME_CONCURRENCY = 4;
+  let next = 0;
+  let done = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const sid = servantIds[next];
+      next += 1;
+      if (sid === undefined) return;
+      requests += 1;
+      let kinds: Map<number, CostumeKind>;
+      try {
+        // 分类看 JP raw 的名称前缀（中文 raw 不一定可用；JP 名称本身带「簡易霊衣」/「メガネ霊衣」）
+        const got = await fetchCostumeNames(sid, "JP");
+        kinds = got.kinds;
+        totalBytes += got.bytes;
+      } catch {
+        errors += 1;
+        done += 1;
+        continue;
+      }
+      const still: number[] = [];
+      for (const cid of pending.get(sid) ?? []) {
+        const kind = kinds.get(cid);
+        if (kind) {
+          upsertCostumeKind(db, sid, cid, kind);
+          filled += 1;
+        } else {
+          still.push(cid);
+        }
+      }
+      pending.set(sid, still);
+      done += 1;
+      if (progress && done % 5 === 0) progress(`正在补灵衣类型 ${done}/${servantIds.length}...`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(COSTUME_CONCURRENCY, servantIds.length) }, worker));
+  if (progress) progress(`正在补灵衣类型 ${servantIds.length}/${servantIds.length}...`);
+
+  let stillMissing = 0;
+  for (const v of pending.values()) stillMissing += v.length;
+  db.run("COMMIT");
+  finalizeStatements(db);
+  exportDb(db, dbPath);
+  return {
+    costume_kinds: filled,
+    costume_kind_servants: servantIds.length,
+    costume_kind_bytes: totalBytes,
+    costume_kind_errors: errors,
+    costume_kind_requests: requests,
+    costume_kind_still_missing: stillMissing,
   };
 }
 
@@ -1290,6 +1406,17 @@ export async function updateDatabase(opts: UpdateOptions = {}): Promise<Record<s
     Object.assign(stats, nameStats);
   } catch (e: any) {
     stats["costume_name_error"] = String(e?.message ?? e);
+  }
+  try {
+    const kindStats = await refreshCostumeKinds({
+      region,
+      dbPath,
+      progress,
+      sqlFactory: opts.sqlFactory,
+    });
+    Object.assign(stats, kindStats);
+  } catch (e: any) {
+    stats["costume_kind_error"] = String(e?.message ?? e);
   }
   try {
     if (opts.eventBonusUpdater) {

@@ -22,7 +22,7 @@
 | 从者 / 礼装 / 特性 / 灵衣 的 7 张静态表 | `db/game.db`（v0.3.8 起） | 与个人数据分开：静态库随包替换，个人库（`db/fgo_data.db`）永不进包；引擎只读静态库 |
 | 活动牵绊加成 | `db/event_bond_bonus.json` | **运行期产物**：「更新数据」每次重写它。桌面读 `dirname(db)/`；安卓随包在 `./db/`，应用内更新后读 `DATA/event_bond_bonus.json` |
 | Atlas 原始抓取缓存（约 204MB） | `<应用根>/.cache/raw/` | **运行期产物**：不是数据表，是「更新数据」的分段下载缓存；删了要全量重下 |
-| 灵衣中文名 | **数据库** `servant_costumes` 表 | 名字来自 Atlas raw 接口，由「更新数据」的 `refresh_costume_names` 写入；原先的本地 56 条死表已删 |
+| 灵衣中文名与类型 | **数据库** `servant_costumes` 表 | 名字、类型来自 Atlas raw 接口，由「更新数据」的 `refresh_costume_names` / `refresh_costume_kinds` 写入；`kind` 为 `normal` / `simple`（`簡易霊衣`）/ `glasses`（`メガネ霊衣`）。原先的本地 56 条死表已删 |
 
 ## 改动纪律
 

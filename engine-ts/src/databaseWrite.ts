@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS servant_costumes (
     servant_id INTEGER NOT NULL REFERENCES servants(id),
     costume_id INTEGER NOT NULL,
     name TEXT NOT NULL DEFAULT '',
+    kind TEXT,
     PRIMARY KEY (servant_id, costume_id)
 );
 
@@ -149,6 +150,12 @@ export function initDb(db: any, schemaVersion = SCHEMA_VERSION): void {
   // 轻量迁移：给已存在库补列（列已存在时 sqlite 报错，忽略即可）
   try {
     db.run("ALTER TABLE crafts ADD COLUMN is_event_limited INTEGER NOT NULL DEFAULT 0");
+  } catch {
+    /* 列已存在 */
+  }
+  try {
+    // 灵衣类型：只从「更新数据」下载的 raw 名称前缀得来，没有前缀的旧行留 NULL 等待补取。
+    db.run("ALTER TABLE servant_costumes ADD COLUMN kind TEXT");
   } catch {
     /* 列已存在 */
   }
@@ -335,13 +342,31 @@ export function upsertCostumeTraitsCn(
   );
 }
 
-export function upsertCostumeName(db: any, servantId: number, costumeId: number, name: string): void {
+export function upsertCostumeName(
+  db: any,
+  servantId: number,
+  costumeId: number,
+  name: string,
+  kind: string = "",
+): void {
   stmtFor(
     db,
-    `INSERT INTO servant_costumes(servant_id, costume_id, name)
-     VALUES (?, ?, ?)
-     ON CONFLICT(servant_id, costume_id) DO UPDATE SET name=excluded.name`,
-  ).run([servantId, costumeId, name || ""]);
+    `INSERT INTO servant_costumes(servant_id, costume_id, name, kind)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(servant_id, costume_id) DO UPDATE SET
+       name=excluded.name,
+       kind=CASE WHEN excluded.kind IS NOT NULL AND excluded.kind <> '' THEN excluded.kind ELSE servant_costumes.kind END`,
+  ).run([servantId, costumeId, name || "", kind || ""]);
+}
+
+/** 只补灵衣类型时不要覆盖已有名字（老库补标注时用）。 */
+export function upsertCostumeKind(db: any, servantId: number, costumeId: number, kind: string): void {
+  stmtFor(
+    db,
+    `INSERT INTO servant_costumes(servant_id, costume_id, name, kind)
+     VALUES (?, ?, '', ?)
+     ON CONFLICT(servant_id, costume_id) DO UPDATE SET kind=excluded.kind`,
+  ).run([servantId, costumeId, kind || ""]);
 }
 
 export function upsertCraft(db: any, craft: Record<string, any>): void {

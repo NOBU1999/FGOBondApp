@@ -53,7 +53,7 @@ import { setBounded } from "../src/cacheWindow.ts";
 import { PlacedMember, TeamConfig } from "../src/team.ts";
 import { evaluateTeam } from "../src/evaluate.ts";
 import { servantInClassGroup } from "../src/teamBuild.ts";
-import { downloadJsonGzip, downloadRangeRaw, downloadToCache, gunzipIfNeeded, normalizeEtag } from "../src/dataFetch.ts";
+import { classifyCostumeKind, downloadJsonGzip, downloadRangeRaw, downloadToCache, gunzipIfNeeded, normalizeEtag } from "../src/dataFetch.ts";
 import type { DataContext } from "../src/calculator.ts";
 
 const APP_ROOT = process.env.FGO_APP_ROOT ?? path.resolve(import.meta.dirname, "../..");
@@ -810,6 +810,18 @@ check(
     normalizeEtag('"dmd5s4z6u461158f6g-gzip"') === normalizeEtag('"dmd5s4z6u461158f6g"'),
     "gzip 变体与 identity 变体的 ETag 归一后仍不相等",
   );
+});
+
+check(
+  "costume_kind_name_prefix",
+  "灵衣类型只从「更新数据」raw 名称前缀判别：簡易霊衣/简易灵衣、メガネ霊衣/眼镜灵衣；普通名字不猜",
+)(() => {
+  require_(classifyCostumeKind("簡易霊衣：風王結界") === "simple", "「簡易霊衣：」应判为 simple");
+  require_(classifyCostumeKind("简易灵衣：风王结界") === "simple", "「简易灵衣：」应判为 simple");
+  require_(classifyCostumeKind("メガネ霊衣：はじめちゃんグラス") === "glasses", "「メガネ霊衣：」应判为 glasses");
+  require_(classifyCostumeKind("眼镜灵衣：小一眼镜") === "glasses", "「眼镜灵衣：」应判为 glasses");
+  require_(classifyCostumeKind("オリンピアの体操服") === "normal", "没有前缀的普通灵衣应为 normal");
+  require_(classifyCostumeKind("") === "normal", "空字符串应为 normal");
 });
 
 check(
