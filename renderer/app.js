@@ -938,6 +938,7 @@ const App = {
   async created() {
     // 系统原生下拉框（<select>）在 Electron 上偶发"弹不出来"→ 换成界面内浮层（见 installSelectShim）
     this.installSelectShim();
+    this.installModalBackdropGuard();
     try {
       const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, exclusions, accountInfo, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
@@ -1046,6 +1047,31 @@ const App = {
     }
   },
   methods: {
+    /**
+     * 模态框点遮罩关闭：只有鼠标按下与松开都发生在遮罩本身，才允许 @click.self 关闭。
+     * 点按弹窗内（如选字、拖拽），移到弹窗外的遮罩上松开时，浏览器把 click 的 target
+     * 算成两者的共同祖先（就是遮罩）→ 旧的 @click.self 会把弹窗误关；在捕获阶段拦掉。
+     */
+    installModalBackdropGuard() {
+      let downTarget = null;
+      let upTarget = null;
+      document.addEventListener("mousedown", (e) => { downTarget = e.target; }, true);
+      document.addEventListener("mouseup", (e) => { upTarget = e.target; }, true);
+      document.addEventListener("click", (e) => {
+        const target = e.target;
+        const isMask = target && target.classList &&
+          (target.classList.contains("modal-mask") || target.classList.contains("overlay-mask"));
+        const down = downTarget;
+        const up = upTarget;
+        downTarget = null;
+        upTarget = null;
+        if (!isMask) return;
+        if (down === null && up === null) return; // 程序化 click() 仍可关闭
+        if (down === target && up === target) return;
+        e.stopPropagation();
+        e.preventDefault();
+      }, true);
+    },
     // ---------- 工具 ----------
     /**
      * 某位从者这次要按多少 Cost 算（界面显示与 payload 走同一条口径）。
