@@ -939,6 +939,8 @@ const App = {
     // 系统原生下拉框（<select>）在 Electron 上偶发"弹不出来"→ 换成界面内浮层（见 installSelectShim）
     this.installSelectShim();
     this.installModalBackdropGuard();
+    // Android 原生 MainActivity 的返回键回调会调用它；返回 false 才允许系统退出
+    window.__fgoHandleAndroidBack = () => this.handleAndroidBack();
     try {
       const [info, servants, bondCrafts, allCrafts, customCrafts, userBox, presets, costumeNames, exclusions, accountInfo, crown, pillarCrown] = await Promise.all([
         window.fgo.getAppInfo(),
@@ -1071,6 +1073,56 @@ const App = {
         e.stopPropagation();
         e.preventDefault();
       }, true);
+    },
+    /**
+     * Android 硬件/手势返回：从最上层往下关一层。返回 true = 已消费；false = 交给系统退出应用。
+     * 弹层的顺序与模板里的 DOM 顺序相同（后写的遮罩盖在上面）；菜单/浮层比遮罩更上层，先关。
+     */
+    handleAndroidBack() {
+      if (this.contextMenu.visible) { this.closeContextMenu(); return true; }
+      if (this.settingsMenuOpen) { this.settingsMenuOpen = false; return true; }
+      const popoverOpen = Array.from(document.querySelectorAll(".class-filter-popover, .select-shim"))
+        .some((el) => el.getClientRects().length > 0);
+      if (popoverOpen) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        return true;
+      }
+      if (this.craftAltOpen) { this.craftAltOpen = null; return true; }
+      const modalLayers = [
+        [this.overlay.visible, () => this.closeOverlay()],
+        [this.boxModalVisible, () => { this.boxModalVisible = false; }],
+        [this.batchModalVisible, () => { this.batchModalVisible = false; }],
+        [this.customModalVisible, () => this.closeCustomManager()],
+        [this.exclusionModalVisible, () => { this.exclusionModalVisible = false; }],
+        [this.crownRosterVisible, () => this.closeCrownRoster()],
+        [this.teamModalVisible, () => { this.teamModalVisible = false; }],
+        [this.presetSaveVisible, () => { this.presetSaveVisible = false; }],
+        [this.presetModalVisible, () => { this.presetModalVisible = false; }],
+        [this.updateNoticeVisible, () => this.closeUpdateNotice()],
+        [this.updateModalVisible, () => this.closeUpdateModal()],
+        [this.servantDetail.visible, () => { this.servantDetail.visible = false; }],
+        [this.servantAttr.visible, () => this.closeServantAttr()],
+        [this.resultInfo.visible, () => this.closeResultInfo()],
+        [this.accountModalVisible, () => { this.accountModalVisible = false; }],
+        [this.settingsVisible, () => this.closeSettings()],
+        [this.manualVisible, () => this.closeManual()],
+        [this.compareVisible, () => this.closeCompare()],
+        [this.craftLimitDialog.visible, () => this.closeCraftLimitDialog()],
+      ];
+      for (let i = modalLayers.length - 1; i >= 0; i -= 1) {
+        if (!modalLayers[i][0]) continue;
+        modalLayers[i][1]();
+        return true;
+      }
+      if (this.expandedSameScore !== null && this.expandedSameScore !== undefined) {
+        this.expandedSameScore = null;
+        return true;
+      }
+      if (this.expandedResult !== null && this.expandedResult !== undefined) {
+        this.expandedResult = null;
+        return true;
+      }
+      return false;
     },
     // ---------- 工具 ----------
     /**

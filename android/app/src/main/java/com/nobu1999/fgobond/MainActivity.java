@@ -3,6 +3,8 @@ package com.nobu1999.fgobond;
 import android.os.Bundle;
 import android.webkit.WebView;
 
+import androidx.activity.OnBackPressedCallback;
+
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -25,5 +27,29 @@ public class MainActivity extends BridgeActivity {
             // 代价：输入框里「长按选中文字 / 粘贴」也会一起失效，所以先别开。
             // webView.setOnLongClickListener(v -> true);
         }
+
+        // 系统返回键 / 手势：先交给页面试着关闭当前弹层；页面没有可关的（返回 false）才退出应用。
+        // 用 OnBackPressedDispatcher 是为了兼容 Android 13+ 的预测性返回与 targetSdk 36。
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                if (wv == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    return;
+                }
+                wv.evaluateJavascript(
+                    "(function(){try{return !!(window.__fgoHandleAndroidBack && window.__fgoHandleAndroidBack());}catch(e){return false;}})()",
+                    value -> {
+                        if ("true".equals(value)) return;
+                        // 页面处理不了 → 交回给系统退出（回调临时关掉，避免自己递归进入）
+                        setEnabled(false);
+                        getOnBackPressedDispatcher().onBackPressed();
+                        setEnabled(true);
+                    }
+                );
+            }
+        });
     }
 }
