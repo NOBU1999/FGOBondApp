@@ -4466,7 +4466,7 @@ const App = {
       let remain = Number(b.bondRemain);
       if (!Number.isFinite(rank) || !Number.isFinite(remain) || remain < 0) return null;
       let max = Number(b.bondMaxRank || 0);
-      if (!(max > 0) && b.maxBond) max = b.switch1 ? 15 : 10;
+      if (!(max > 0)) max = b.maxBond ? (b.switch1 ? 15 : 10) : Math.max(10, rank);
       const growth = this.bondGrowthOf(member.servantId);
       let left = Math.floor(n * perBattle);
       let capped = max > 0 && rank >= max;
