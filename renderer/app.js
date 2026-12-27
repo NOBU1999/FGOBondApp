@@ -2830,7 +2830,7 @@ const App = {
       const s = member && this.servantMap[member.servantId];
       return s ? s.class : "";
     },
-    /** 头像左上角的职阶图标：1~2 星铜卡、3 星银卡、4~5 星金卡（Beast 的其它形态共用兽阶图标） */
+    /** 头像左上角的职阶图标：0 星黑卡、1~2 星铜卡、3 星银卡、4~5 星金卡（Beast 的其它形态共用兽阶图标） */
     servantClassIcon(servantId) {
       const s = this.servantMap && this.servantMap[Number(servantId)];
       if (!s) return "";
@@ -2838,8 +2838,8 @@ const App = {
       const alias = { beastEresh: "Beast", unBeastOlgaMarie: "Beast" };
       const key = alias[raw] || CLASSES.find((c) => c.toLowerCase() === raw.toLowerCase());
       if (!key) return "";
-      const rarity = Number(s.rarity) || 0;
-      const tier = rarity >= 4 ? "gold" : rarity === 3 ? "silver" : "bronze";
+      const rarity = Number(s.rarity);
+      const tier = rarity === 0 ? "black" : rarity >= 4 ? "gold" : rarity === 3 ? "silver" : "bronze";
       return `./assets/class-icons/${tier}-${key}.png`;
     },
     resultBonusParts(member) {

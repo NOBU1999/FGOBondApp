@@ -511,7 +511,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding: 0 3px;
 }
 
-/* 头像左上角的职阶图标（结果显示设置）：1~2 星铜卡、3 星银卡、4~5 星金卡 */
+/* 头像左上角的职阶图标（结果显示设置）：0 星黑卡、1~2 星铜卡、3 星银卡、4~5 星金卡 */
 .class-badge {
   position: absolute;
   top: 3px;
