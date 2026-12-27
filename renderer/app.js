@@ -363,6 +363,20 @@ const App = {
       avatarBroken: [],
       localAvatars: {}, // 运行时补下来的头像（id -> data URL）
       avatarTried: {}, // 已经尝试补过的 id（避免反复请求）
+      avatarOverrides: {}, // 从者单独指定的头像阶段（id -> "1".."4" / "latest"），缺省跟随全局
+      avatarVariantUrls: {}, // 已读取的头像变体 data URL（`${id}:${variant}` -> data URL）
+      avatarVariantFailed: {}, // 当前静态数据里还没下载到的变体（避免反复请求）
+      avatarVariantRequestSeq: 0,
+      avatarExpansion: {
+        available: false,
+        downloading: false,
+        installed: false,
+        total: 0,
+        downloaded: 0,
+        bytes: 0,
+        failed: 0,
+        error: "",
+      },
       localCraftFaces: {}, // 运行时补下来的牵绊礼装卡面（id -> data URL）
       craftFaceBroken: [], // 包内没有、也没下到的卡面 id（避免反复 404）
       craftFaceTried: {}, // 已经尝试补过的礼装 id
@@ -525,6 +539,8 @@ const App = {
         showSearchStats: false,
         showBonusFormula: false,
         showServantClass: false,
+        // 从者头像默认显示哪一阶段："1"~"4" 或 "latest"（最新灵衣；无灵衣时用第 4 阶段）
+        avatarStage: "1",
         hideEmptyCraftSlots: false,
         hideSupport: false,
         compareMode: false,
@@ -988,6 +1004,10 @@ const App = {
         // 损坏的本地设置忽略即可
       }
       this.pageSize = Number(this.resultSettings.pageSize) || 50;
+      this.loadAvatarOverrides();
+      this.resultSettings.avatarStage = this.normalizeAvatarStageChoice(this.resultSettings.avatarStage);
+      // 头像扩展是否已下载决定阶段下拉是否可用；未下载时会把非第 1 阶段的选择放回默认。
+      await this.loadAvatarExpansionStatus();
 
       window.fgo.onEngineProgress((data) => {
         const msg = data.message || "";
@@ -1027,6 +1047,7 @@ const App = {
       } catch (_) {
         // 读不到记忆不影响使用
       }
+      await this.refreshAvatarVariantUrls();
       // 引擎外壳状态（仅桌面有）
       if (!this.isAndroidPlatform() && typeof window.fgo.getEngineIsolation === "function") {
         try {
@@ -1162,6 +1183,12 @@ const App = {
       this.settingsSection = typeof section === "string" && section ? section : "all";
       this.settingsMenuOpen = false;
       this.settingsVisible = true;
+      if (
+        (this.settingsSection === "all" || this.settingsSection === "avatar") &&
+        typeof this.loadAvatarExpansionStatus === "function"
+      ) {
+        this.loadAvatarExpansionStatus();
+      }
     },
     closeSettings() {
       this.persistResultSettings();
@@ -3093,19 +3120,267 @@ const App = {
       return groups.some((g) => String(servantClass || "").toLowerCase() === g.toLowerCase());
     },
     crownClassFilters() { return CROWN_CLASS_FILTERS; },
-    avatarPath(servantId) {
+    // ---------- 从者头像阶段（头像扩展） ----------
+    normalizeAvatarStageChoice(value) {
+      return value === "2" || value === "3" || value === "4" || value === "latest" ? value : "1";
+    },
+    avatarStageLabel(stage) {
+      const v = this.normalizeAvatarStageChoice(stage);
+      return v === "latest" ? "最新灵衣" : "第" + v + "阶段";
+    },
+    loadAvatarOverrides() {
+      try {
+        const raw = localStorage.getItem("fgoBondApp.avatarOverrides"); // platform-ok 纯显示偏好，与 resultSettings 同用 localStorage
+        const obj = raw ? JSON.parse(raw) : {};
+        const clean = {};
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          for (const [id, val] of Object.entries(obj)) {
+            if (Number(id) > 0 && ["1", "2", "3", "4", "latest"].includes(val)) clean[String(Number(id))] = val;
+          }
+        }
+        this.avatarOverrides = clean;
+      } catch (_) {
+        this.avatarOverrides = {};
+      }
+    },
+    persistAvatarOverrides() {
+      try {
+        localStorage.setItem("fgoBondApp.avatarOverrides", JSON.stringify(this.avatarOverrides || {})); // platform-ok 纯显示偏好
+      } catch (_) {
+        /* 本地存储不可用时仅本次生效 */
+      }
+    },
+    servantAvatarPreference(id) {
+      const v = this.avatarOverrides && this.avatarOverrides[String(id)];
+      return ["1", "2", "3", "4", "latest"].includes(v) ? v : "";
+    },
+    /** 某位从者当前区服下的最后一件灵衣（ID 最大 = 最新） */
+    servantLatestCostumeId(id) {
+      const s = this.servantMap && this.servantMap[id];
+      let best = 0;
+      for (const cid of (s && s.costumes) || []) {
+        const n = Number(cid);
+        if (Number.isFinite(n) && n > best) best = n;
+      }
+      return best;
+    },
+    /** 把「全局 / 单独」和「最新灵衣」解析成宿主认识的具体变体（1~4 / costume_<id>） */
+    servantAvatarVariant(id) {
+      const own = this.servantAvatarPreference(id);
+      const stage = this.normalizeAvatarStageChoice(own || (this.resultSettings && this.resultSettings.avatarStage));
+      if (stage === "latest") {
+        const cid = this.servantLatestCostumeId(id);
+        return cid ? `costume_${cid}` : "4";
+      }
+      return stage;
+    },
+    avatarExpansionReady() {
+      return !!(this.avatarExpansion && Number(this.avatarExpansion.downloaded) > 0);
+    },
+    avatarExpansionSummary() {
+      const e = this.avatarExpansion || {};
+      if (e.downloading) return `正在下载 ${e.downloaded || 0}/${e.total || 0} 张…`;
+      if (!e.total) return "未下载";
+      const mb = (Number(e.bytes || 0) / 1048576).toFixed(1);
+      if (e.installed) return `已下载全部 ${e.total} 张（${mb} MB）`;
+      if (e.downloaded > 0) return `已下载 ${e.downloaded}/${e.total} 张（${mb} MB），可再点「下载全部」补齐`;
+      return `未下载（共 ${e.total} 张）`;
+    },
+    avatarBasePath(servantId) {
       const local = this.localAvatars && this.localAvatars[String(servantId)];
       if (local) return local;
       return `./assets/servantface/${servantId}.png`;
     },
+    avatarPath(servantId) {
+      let variant = "1";
+      if (typeof this.servantAvatarVariant === "function") variant = this.servantAvatarVariant(servantId) || "1";
+      if (variant !== "1") {
+        const url = this.avatarVariantUrls && this.avatarVariantUrls[`${servantId}:${variant}`];
+        if (url) return url;
+      }
+      if (typeof this.avatarBasePath === "function") return this.avatarBasePath(servantId);
+      const local = this.localAvatars && this.localAvatars[String(servantId)];
+      if (local) return local;
+      return `./assets/servantface/${servantId}.png`;
+    },
+    /** 把当前所有从者需要的变体头像从宿主读成 data URL；每次只保留当前需要的变体。 */
+    async refreshAvatarVariantUrls() {
+      const api = window.fgo;
+      if (!api || typeof api.getAvatarData !== "function") return;
+      const seq = (this.avatarVariantRequestSeq || 0) + 1;
+      this.avatarVariantRequestSeq = seq;
+      const needed = {};
+      for (const s of this.servants || []) {
+        const variant = this.servantAvatarVariant(s.id);
+        if (variant !== "1") needed[`${s.id}:${variant}`] = { id: s.id, variant };
+      }
+      const next = {};
+      for (const [key, url] of Object.entries(this.avatarVariantUrls || {})) {
+        if (needed[key]) next[key] = url;
+      }
+      this.avatarVariantUrls = next;
+      const keys = Object.keys(needed).filter(
+        (key) => !next[key] && !(this.avatarVariantFailed && this.avatarVariantFailed[key])
+      );
+      if (!keys.length) return;
+      let cursor = 0;
+      const batch = Object.assign({}, next);
+      const worker = async () => {
+        for (;;) {
+          const i = cursor;
+          cursor += 1;
+          if (i >= keys.length) return;
+          const key = keys[i];
+          const item = needed[key];
+          try {
+            const r = await api.getAvatarData(item.id, item.variant);
+            if (seq !== this.avatarVariantRequestSeq) return;
+            if (r && r.ok && r.dataUrl) batch[key] = r.dataUrl;
+            else this.avatarVariantFailed = Object.assign({}, this.avatarVariantFailed, { [key]: true });
+          } catch (_) {
+            if (seq !== this.avatarVariantRequestSeq) return;
+            this.avatarVariantFailed = Object.assign({}, this.avatarVariantFailed, { [key]: true });
+          }
+          if ((i + 1) % 24 === 0) this.avatarVariantUrls = Object.assign({}, batch);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, keys.length) }, worker));
+      if (seq !== this.avatarVariantRequestSeq) return;
+      this.avatarVariantUrls = Object.assign({}, batch);
+    },
+    async loadAvatarExpansionStatus() {
+      const api = window.fgo;
+      if (!api || typeof api.getAvatarExpansionStatus !== "function") return;
+      try {
+        const s = await api.getAvatarExpansionStatus();
+        if (!s || !s.ok) return;
+        this.avatarExpansion = Object.assign({}, this.avatarExpansion, {
+          available: true,
+          downloading: !!s.downloading,
+          installed: !!s.installed,
+          total: Number(s.total || 0),
+          downloaded: Number(s.downloaded || 0),
+          bytes: Number(s.bytes || 0),
+          failed: Number(s.failed || 0),
+        });
+        if (s.downloading) this.ensureAvatarExpansionPolling();
+        else this.stopAvatarExpansionPolling();
+        // 一张都没有（且不在下载）时，非第 1 阶段的选择已经无从显示：统一回到默认第 1 阶段。
+        if (!s.downloading && Number(s.total || 0) > 0 && Number(s.downloaded || 0) === 0) {
+          let changed = false;
+          if (this.resultSettings.avatarStage !== "1") {
+            this.resultSettings.avatarStage = "1";
+            changed = true;
+          }
+          if (this.avatarOverrides && Object.keys(this.avatarOverrides).length) {
+            this.avatarOverrides = {};
+            this.persistAvatarOverrides();
+            changed = true;
+          }
+          if (changed) this.persistResultSettings();
+        }
+      } catch (err) {
+        if (!this.avatarExpansion.downloading) {
+          this.avatarExpansion = Object.assign({}, this.avatarExpansion, { error: (err && err.message) || String(err) });
+        }
+      }
+    },
+    ensureAvatarExpansionPolling() {
+      if (this._avatarPollTimer) return;
+      this._avatarPollTimer = setInterval(() => {
+        this.loadAvatarExpansionStatus();
+      }, 600);
+    },
+    stopAvatarExpansionPolling() {
+      if (this._avatarPollTimer) {
+        clearInterval(this._avatarPollTimer);
+        this._avatarPollTimer = null;
+      }
+    },
+    async downloadAvatarExpansion() {
+      if (!window.fgo || typeof window.fgo.downloadAvatarExpansion !== "function") return;
+      if (this.avatarExpansion.downloading) return;
+      this.avatarExpansion = Object.assign({}, this.avatarExpansion, { downloading: true, error: "" });
+      this.ensureAvatarExpansionPolling();
+      let result = null;
+      let message = "";
+      try {
+        result = await window.fgo.downloadAvatarExpansion();
+      } catch (err) {
+        message = (err && err.message) || String(err);
+      }
+      this.avatarExpansion = Object.assign({}, this.avatarExpansion, { downloading: false });
+      await this.loadAvatarExpansionStatus();
+      this.avatarVariantFailed = {};
+      if (message) {
+        this.avatarExpansion = Object.assign({}, this.avatarExpansion, { error: message });
+        return;
+      }
+      if (result && result.failed > 0) {
+        this.avatarExpansion = Object.assign({}, this.avatarExpansion, {
+          error: `有 ${result.failed} 张没有下载成功，可再点一次「下载全部」补齐。`,
+        });
+      }
+      await this.refreshAvatarVariantUrls();
+    },
+    async deleteAvatarExpansion() {
+      if (!window.fgo || typeof window.fgo.deleteAvatarExpansion !== "function") return;
+      if (this.avatarExpansion.downloading) return;
+      const mb = (Number(this.avatarExpansion.bytes || 0) / 1048576).toFixed(1);
+      if (
+        !confirm(
+          `确定删除已下载的从者头像扩展吗？\n\n将删除约 ${mb} MB 的扩展图片，并把全局和从者单独设置的头像阶段都恢复为第 1 阶段。`
+        )
+      ) {
+        return;
+      }
+      try {
+        await window.fgo.deleteAvatarExpansion();
+        this.resultSettings.avatarStage = "1";
+        this.persistResultSettings();
+        this.avatarOverrides = {};
+        this.persistAvatarOverrides();
+        this.avatarVariantUrls = {};
+        this.avatarVariantFailed = {};
+        this.avatarExpansion = Object.assign({}, this.avatarExpansion, { error: "" });
+        await this.loadAvatarExpansionStatus();
+        await this.refreshAvatarVariantUrls();
+      } catch (err) {
+        this.avatarExpansion = Object.assign({}, this.avatarExpansion, { error: (err && err.message) || String(err) });
+      }
+    },
+    async onAvatarStageChanged() {
+      this.resultSettings.avatarStage = this.normalizeAvatarStageChoice(this.resultSettings.avatarStage);
+      this.persistResultSettings();
+      this.avatarVariantFailed = {};
+      await this.refreshAvatarVariantUrls();
+    },
+    async setServantAvatarPreference(id, value) {
+      const next = Object.assign({}, this.avatarOverrides || {});
+      if (["1", "2", "3", "4", "latest"].includes(value)) next[String(id)] = value;
+      else delete next[String(id)];
+      this.avatarOverrides = next;
+      this.persistAvatarOverrides();
+      await this.refreshAvatarVariantUrls();
+    },
     markAvatarBroken(id) {
       const key = String(id);
+      const variant = typeof this.servantAvatarVariant === "function" ? this.servantAvatarVariant(key) : "1";
+      const vkey = `${key}:${variant}`;
+      // 变体读取成功但 data URL 坏了：退回基础头像并标记失败，别把整张头像藏掉。
+      if (variant !== "1" && this.avatarVariantUrls && this.avatarVariantUrls[vkey]) {
+        const next = Object.assign({}, this.avatarVariantUrls);
+        delete next[vkey];
+        this.avatarVariantUrls = next;
+        this.avatarVariantFailed = Object.assign({}, this.avatarVariantFailed, { [vkey]: true });
+        return;
+      }
       if (!this.avatarBroken.includes(key)) this.avatarBroken.push(key);
-      // 头像缺失时顺手补一张（每个 id 只试一次；安卓端没有这个接口，会直接跳过）
+      // 头像缺失时顺手补一张（每个 id 只试一次）
       this.requestAvatar(key);
     },
     /**
-     * 取一张本机没有的头像：主进程先找本地（运行时补下来的），没有才去下载。
+     * 取一张本机没有的基础头像（第 1 阶段）：主进程先找本地，没有才去下载。
      * 拿到后换成 data URL 显示；拿不到就维持"没有头像"的现状，不弹错、不重试。
      */
     async requestAvatar(id) {
@@ -4299,6 +4574,8 @@ const App = {
       this.eventBondBonuses = eventBonuses || [];
       await this.reloadBoxFromServer();
       this.refreshAccounts();
+      this.avatarVariantFailed = {};
+      await this.refreshAvatarVariantUrls();
     },
     isExcludedServant(id) {
       return this.excludedServantSet.has(Number(id));
@@ -4541,6 +4818,7 @@ const App = {
       if (this.crownModeOn) this.applyRosterCrowns();
       // 恢复目标模式上次记住的编队（没存过就保持现状）
       await this.restoreTeamMemory(mode);
+      await this.refreshAvatarVariantUrls();
     },
     /** 柱子战：把编成里晚于「所罗门」的从者清掉（含助战位，位置结构不变） */
     dropOutOfPillarSlots() {
@@ -6750,6 +7028,7 @@ const App = {
           <div v-if="settingsMenuOpen" class="settings-menu-list">
             <button @click="openSettings('calc')">计算设置</button>
             <button @click="openSettings('display')">结果显示设置</button>
+            <button @click="openSettings('avatar')">从者头像</button>
             <button @click="openSettings('data')">数据备份与迁移</button>
             <button @click="openSettings('advanced')">高级</button>
             <button v-if="diagLogAvailable()" @click="openSettings('diag')">诊断日志</button>
@@ -8078,6 +8357,18 @@ const App = {
             </select>
           </div>
           <div v-else class="text-muted" style="margin-bottom:8px">自由位/Box：灵基阶段与灵衣由引擎根据特性礼装自动选择</div>
+          <div class="field">
+            <label>头像阶段</label>
+            <select :value="servantAvatarPreference(servantDetail.servantId)" @change="setServantAvatarPreference(servantDetail.servantId, $event.target.value)">
+              <option value="">跟随全局（{{ avatarStageLabel(resultSettings.avatarStage) }}）</option>
+              <option value="1">第 1 阶段</option>
+              <option value="2" :disabled="!avatarExpansionReady()">第 2 阶段</option>
+              <option value="3" :disabled="!avatarExpansionReady()">第 3 阶段</option>
+              <option value="4" :disabled="!avatarExpansionReady()">第 4 阶段</option>
+              <option value="latest" :disabled="!avatarExpansionReady()">最新灵衣</option>
+            </select>
+            <div class="text-muted" style="margin-top:2px">单独设置优先于全局；「最新灵衣」对没有灵衣的从者显示第 4 阶段。</div>
+          </div>
           <div class="custom-fields-row">
             <div class="field">
               <label>当前牵绊等级</label>
@@ -8277,7 +8568,7 @@ const App = {
     <div v-if="settingsVisible" class="modal-mask" @click.self="closeSettings">
       <div class="modal-panel small">
         <div class="overlay-head">
-          <h2>{{ settingsSection === 'calc' ? '计算设置' : (settingsSection === 'display' ? '结果显示设置' : (settingsSection === 'diag' ? '诊断日志' : (settingsSection === 'data' ? '数据备份与迁移' : (settingsSection === 'advanced' ? '高级' : '设置')))) }}</h2>
+          <h2>{{ settingsSection === 'calc' ? '计算设置' : (settingsSection === 'display' ? '结果显示设置' : (settingsSection === 'avatar' ? '从者头像' : (settingsSection === 'diag' ? '诊断日志' : (settingsSection === 'data' ? '数据备份与迁移' : (settingsSection === 'advanced' ? '高级' : '设置'))))) }}</h2>
           <button class="secondary" @click="closeSettings">✕</button>
         </div>
         <div v-if="settingsSection === 'all'" class="settings-group-title">计算设置（影响怎么算）</div>
@@ -8374,6 +8665,35 @@ const App = {
               <option :value="100">100 条</option>
             </select>
           </label>
+        </div>
+        <div v-if="settingsSection === 'all' || settingsSection === 'avatar'" class="settings-group-title">从者头像</div>
+        <div v-if="settingsSection === 'all' || settingsSection === 'avatar'" class="settings-list">
+          <label class="settings-row">
+            <span>全局头像阶段</span>
+            <select v-model="resultSettings.avatarStage" @change="onAvatarStageChanged">
+              <option value="1">第 1 阶段</option>
+              <option value="2" :disabled="!avatarExpansionReady()">第 2 阶段</option>
+              <option value="3" :disabled="!avatarExpansionReady()">第 3 阶段</option>
+              <option value="4" :disabled="!avatarExpansionReady()">第 4 阶段</option>
+              <option value="latest" :disabled="!avatarExpansionReady()">最新灵衣</option>
+            </select>
+          </label>
+          <div class="text-muted" style="margin:-4px 0 4px">
+            显示在编队、Box、结果等处的从者头像。可以在「从者设置」里单独覆盖；
+            「最新灵衣」对没有灵衣的从者显示第 4 阶段。
+          </div>
+          <div class="text-muted" v-if="!avatarExpansionReady() && !avatarExpansion.downloading">
+            要选第 2~4 阶段或最新灵衣，请先下载下面的头像扩展（第 1 阶段已随包提供）。
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px">
+            <button class="secondary" @click="downloadAvatarExpansion" :disabled="avatarExpansion.downloading">
+              {{ avatarExpansion.downloading ? '正在下载…' : '下载全部头像扩展' }}
+            </button>
+            <button class="secondary" @click="deleteAvatarExpansion" :disabled="avatarExpansion.downloading || avatarExpansion.downloaded <= 0">删除头像扩展</button>
+          </div>
+          <div class="text-muted">{{ avatarExpansionSummary() }}</div>
+          <div class="text-muted" v-if="avatarExpansion.error" style="color:#f0a0a0">{{ avatarExpansion.error }}</div>
+          <div class="text-muted">头像扩展包含全部从者的第 1~4 阶段头像与所有灵衣头像（约 60–80 MB）；下载后可删除，个人数据不受影响。</div>
         </div>
         <div v-if="settingsSection === 'all' || settingsSection === 'data'" class="settings-group-title">数据备份与迁移</div>
         <div v-if="settingsSection === 'all' || settingsSection === 'data'" class="settings-list">

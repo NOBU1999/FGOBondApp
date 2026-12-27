@@ -44,6 +44,10 @@ function buildMenu() {
           click: () => sendToFocused("menu:settings", { section: "display" }),
         },
         {
+          label: "从者头像...",
+          click: () => sendToFocused("menu:settings", { section: "avatar" }),
+        },
+        {
           label: "诊断日志...",
           click: () => sendToFocused("menu:settings", { section: "diag" }),
         },

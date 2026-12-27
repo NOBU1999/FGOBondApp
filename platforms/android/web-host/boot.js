@@ -548,18 +548,34 @@
   // ---- 头像：包内没有时按需下载（只下公开图片，不上传任何数据） ----
   //   包内的头像与随包数据库同一次构建产出，正常不会缺；缺了（例如出包时没网）
   //   就在这里补一张，写到应用数据目录，下次还在。
-  const AVATAR_CDN = "https://static.atlasacademy.io/{region}/Faces/f_{id}0.png";
+  //   另可选下载「头像扩展」（4 个阶段 + 全部灵衣），放 DATA/avatars-expansion 独立目录。
+  const AVATAR_CDN = "https://static.atlasacademy.io/{region}/Faces/f_{code}.png";
   const AVATAR_REGIONS = ["JP", "CN"];
+  const AVATAR_EXPANSION_DIR = "avatars-expansion";
+  const AVATAR_EXPANSION_CONCURRENCY = 4;
+  let avatarExpansionState = {
+    downloading: false,
+    total: 0,
+    downloaded: 0,
+    bytes: 0,
+    failed: 0,
+    startedAt: 0,
+    finishedAt: 0,
+  };
 
   function isPngBytes(bytes) {
     return !!bytes && bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
   }
 
-  async function readAvatarFromDataDir(id) {
+  function avatarVariantTools() {
+    return window.__fgoAvatarVariants || null;
+  }
+
+  async function readAvatarFileDataUrl(relativePath) {
     const fs = getFilesystem();
     if (!fs) return null;
     try {
-      const res = await fs.readFile({ path: `avatars/${id}.png`, directory: "DATA" });
+      const res = await fs.readFile({ path: relativePath, directory: "DATA" });
       const data = res && res.data;
       if (typeof data === "string" && data) return `data:image/png;base64,${data}`;
     } catch (_) {
@@ -568,10 +584,22 @@
     return null;
   }
 
-  async function downloadAvatar(id) {
+  async function readAvatarFromDataDir(id) {
+    return await readAvatarFileDataUrl(`avatars/${id}.png`);
+  }
+
+  async function readAvatarVariantFromDataDir(id, variant) {
+    const tools = avatarVariantTools();
+    if (!tools) return null;
+    const file = tools.avatarVariantFileName(id, variant);
+    if (!file) return null;
+    return await readAvatarFileDataUrl(`${AVATAR_EXPANSION_DIR}/${file}`);
+  }
+
+  async function downloadAvatarFaceBytes(faceCode) {
     let lastError = null;
     for (const region of AVATAR_REGIONS) {
-      const url = AVATAR_CDN.replace("{region}", region).replace("{id}", String(id));
+      const url = AVATAR_CDN.replace("{region}", region).replace("{code}", String(faceCode));
       try {
         const resp = await fetch(url, { cache: "no-store" });
         if (!resp.ok) {
@@ -583,20 +611,7 @@
           lastError = new Error(`${region} 返回的不是 PNG`);
           continue;
         }
-        const fs = getFilesystem();
-        if (fs) {
-          try {
-            await fs.writeFile({
-              path: `avatars/${id}.png`,
-              directory: "DATA",
-              data: bytesToBase64(bytes),
-              recursive: true,
-            });
-          } catch (err) {
-            pushDiag("warn", `头像落盘失败 ${id}：${(err && err.message) || err}`);
-          }
-        }
-        return `data:image/png;base64,${bytesToBase64(bytes)}`;
+        return { bytes, region };
       } catch (err) {
         lastError = err;
       }
@@ -604,12 +619,252 @@
     throw lastError || new Error("下载失败");
   }
 
-  api.getAvatarData = async (id) => {
+  async function downloadAvatar(id) {
+    const { bytes } = await downloadAvatarFaceBytes(`${id}0`);
+    const fs = getFilesystem();
+    if (fs) {
+      try {
+        await fs.writeFile({
+          path: `avatars/${id}.png`,
+          directory: "DATA",
+          data: bytesToBase64(bytes),
+          recursive: true,
+        });
+      } catch (err) {
+        pushDiag("warn", `头像落盘失败 ${id}：${(err && err.message) || err}`);
+      }
+    }
+    return `data:image/png;base64,${bytesToBase64(bytes)}`;
+  }
+
+  /** 当前静态库应下载的全部头像变体（可列从者 × 4 阶段 + 全部灵衣） */
+  function listAvatarExpansionEntries() {
+    const tools = avatarVariantTools();
+    if (!tools || !window.__fgoDb) return [];
+    const entries = [];
+    const visible = new Set();
+    try {
+      const res = window.__fgoDb.exec("SELECT id FROM servants WHERE collection_no > 0 ORDER BY collection_no");
+      const rows = (res && res[0] && res[0].values) || [];
+      for (const row of rows) {
+        const sid = Number(row[0]);
+        if (!Number.isSafeInteger(sid) || sid <= 0) continue;
+        visible.add(sid);
+        for (const stage of tools.AVATAR_STAGES) {
+          const v = tools.normalizeAvatarVariant(stage);
+          const faceCode = tools.avatarVariantFaceCode(sid, v);
+          const file = tools.avatarVariantFileName(sid, v);
+          if (v && faceCode && file) entries.push({ servantId: sid, variant: v, faceCode, file });
+        }
+      }
+    } catch (err) {
+      pushDiag("warn", "读取头像扩展从者清单失败：" + ((err && err.message) || err));
+      return [];
+    }
+    try {
+      const res = window.__fgoDb.exec(
+        "SELECT DISTINCT servant_id, costume_id FROM servant_costume_traits ORDER BY servant_id, costume_id"
+      );
+      const rows = (res && res[0] && res[0].values) || [];
+      for (const row of rows) {
+        const sid = Number(row[0]);
+        const cid = Number(row[1]);
+        if (!visible.has(sid) || !Number.isSafeInteger(cid) || cid <= 0) continue;
+        const v = tools.normalizeAvatarVariant(`costume_${cid}`);
+        const faceCode = tools.avatarVariantFaceCode(sid, v);
+        const file = tools.avatarVariantFileName(sid, v);
+        if (v && faceCode && file) entries.push({ servantId: sid, variant: v, faceCode, file });
+      }
+    } catch (err) {
+      pushDiag("warn", "读取头像扩展灵衣清单失败：" + ((err && err.message) || err));
+    }
+    return entries;
+  }
+
+  async function listAvatarExpansionFiles() {
+    const fs = getFilesystem();
+    const map = new Map();
+    if (!fs || typeof fs.readdir !== "function") return map;
+    try {
+      const res = await fs.readdir({ path: AVATAR_EXPANSION_DIR, directory: "DATA" });
+      for (const f of (res && res.files) || []) {
+        if (f && f.type !== "directory") map.set(String(f.name), Number(f.size) || 0);
+      }
+    } catch (_) {
+      /* 目录不存在 = 还没下载 */
+    }
+    return map;
+  }
+
+  api.getAvatarExpansionStatus = async () => {
+    if (avatarExpansionState.downloading) {
+      return {
+        ok: true,
+        downloading: true,
+        installed: false,
+        total: avatarExpansionState.total,
+        downloaded: avatarExpansionState.downloaded,
+        bytes: avatarExpansionState.bytes,
+        failed: avatarExpansionState.failed,
+        startedAt: avatarExpansionState.startedAt,
+        finishedAt: 0,
+      };
+    }
+    const entries = listAvatarExpansionEntries();
+    const files = await listAvatarExpansionFiles();
+    let downloaded = 0;
+    let bytes = 0;
+    for (const e of entries) {
+      if (!files.has(e.file)) continue;
+      downloaded += 1;
+      bytes += files.get(e.file) || 0;
+    }
+    return {
+      ok: true,
+      downloading: false,
+      installed: entries.length > 0 && downloaded === entries.length,
+      total: entries.length,
+      downloaded,
+      bytes,
+      failed: avatarExpansionState.failed,
+      startedAt: avatarExpansionState.startedAt,
+      finishedAt: avatarExpansionState.finishedAt,
+    };
+  };
+
+  api.downloadAvatarExpansion = async () => {
+    if (avatarExpansionState.downloading) throw new Error("正在下载头像扩展，请稍候");
+    const fs = getFilesystem();
+    if (!fs) throw new Error("安卓文件系统不可用");
+    const entries = listAvatarExpansionEntries();
+    if (!entries.length) throw new Error("读不到从者名单，无法下载头像扩展");
+    const files = await listAvatarExpansionFiles();
+    const pending = [];
+    let downloaded = 0;
+    let bytes = 0;
+    for (const e of entries) {
+      if (files.has(e.file)) {
+        downloaded += 1;
+        bytes += files.get(e.file) || 0;
+      } else {
+        pending.push(e);
+      }
+    }
+    const startedAt = Date.now();
+    avatarExpansionState = {
+      downloading: true,
+      total: entries.length,
+      downloaded,
+      bytes,
+      failed: 0,
+      startedAt,
+      finishedAt: 0,
+    };
+    pushDiag("info", `开始下载从者头像扩展：需下载 ${pending.length} 张，已有 ${downloaded}/${entries.length}`);
+    let next = 0;
+    let failed = 0;
+    let downloadedNow = 0;
+    try {
+      const worker = async () => {
+        for (;;) {
+          const i = next;
+          next += 1;
+          if (i >= pending.length) return;
+          const e = pending[i];
+          try {
+            const { bytes: data } = await downloadAvatarFaceBytes(e.faceCode);
+            await fs.writeFile({
+              path: `${AVATAR_EXPANSION_DIR}/${e.file}`,
+              directory: "DATA",
+              data: bytesToBase64(data),
+              recursive: true,
+            });
+            avatarExpansionState.downloaded += 1;
+            avatarExpansionState.bytes += data.length;
+            downloadedNow += 1;
+          } catch (err) {
+            avatarExpansionState.failed += 1;
+            failed += 1;
+            pushDiag("warn", `头像扩展下载失败 ${e.servantId}/${e.variant}：${(err && err.message) || err}`);
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(AVATAR_EXPANSION_CONCURRENCY, pending.length) }, worker)
+      );
+    } finally {
+      avatarExpansionState.downloading = false;
+      avatarExpansionState.finishedAt = Date.now();
+    }
+    const after = await listAvatarExpansionFiles();
+    let afterDownloaded = 0;
+    let afterBytes = 0;
+    for (const e of entries) {
+      if (!after.has(e.file)) continue;
+      afterDownloaded += 1;
+      afterBytes += after.get(e.file) || 0;
+    }
+    avatarExpansionState.downloaded = afterDownloaded;
+    avatarExpansionState.bytes = afterBytes;
+    const installed = afterDownloaded === entries.length;
+    pushDiag(
+      "info",
+      `从者头像扩展下载结束：${afterDownloaded}/${entries.length}，新下 ${downloadedNow}，失败 ${failed}，共 ${(afterBytes / 1048576).toFixed(1)}MB`
+    );
+    return {
+      ok: installed,
+      total: entries.length,
+      downloaded: afterDownloaded,
+      downloadedNow,
+      failed,
+      bytes: afterBytes,
+      startedAt,
+      finishedAt: avatarExpansionState.finishedAt,
+    };
+  };
+
+  api.deleteAvatarExpansion = async () => {
+    if (avatarExpansionState.downloading) throw new Error("正在下载头像扩展，请稍候再删除");
+    const fs = getFilesystem();
+    if (!fs) throw new Error("安卓文件系统不可用");
+    const files = await listAvatarExpansionFiles();
+    let freedBytes = 0;
+    for (const size of files.values()) freedBytes += size || 0;
+    try {
+      await fs.rmdir({ path: AVATAR_EXPANSION_DIR, directory: "DATA", recursive: true });
+    } catch (err) {
+      const msg = (err && err.message) || String(err);
+      if (!/not exist|no such file|not found/i.test(msg)) throw err;
+    }
+    avatarExpansionState = {
+      downloading: false,
+      total: 0,
+      downloaded: 0,
+      bytes: 0,
+      failed: 0,
+      startedAt: 0,
+      finishedAt: 0,
+    };
+    pushDiag("info", `已删除从者头像扩展：${files.size} 个文件，${(freedBytes / 1048576).toFixed(1)}MB`);
+    return { ok: true, removed: files.size, freedBytes };
+  };
+
+  api.getAvatarData = async (id, variant) => {
     const key = String(id == null ? "" : id).replace(/[^0-9]/g, "");
     if (!key) return { ok: false, error: "无效的从者 ID" };
+    const tools = avatarVariantTools();
+    const v = tools ? tools.normalizeAvatarVariant(variant) : (!variant ? "1" : "");
+    if (!v) return { ok: false, error: "无效的头像阶段" };
     try {
+      if (v !== "1") {
+        const local = await readAvatarVariantFromDataDir(key, v);
+        if (local) return { ok: true, dataUrl: local, cached: true };
+        return { ok: false, missing: true, error: "这张头像还没下载，请先在设置里下载从者头像扩展" };
+      }
       const local = await readAvatarFromDataDir(key);
       if (local) return { ok: true, dataUrl: local, cached: true };
+      const expandedBase = await readAvatarVariantFromDataDir(key, "1");
+      if (expandedBase) return { ok: true, dataUrl: expandedBase, cached: true };
       const dataUrl = await downloadAvatar(key);
       return { ok: true, dataUrl, cached: false };
     } catch (err) {
@@ -1547,11 +1802,13 @@
     // 首次运行 / 老库拆分 / 结构升级：立刻落一份「只有个人数据」的库
     await schedulePersistNow(db);
 
-    const [{ createWebHost }, { createDataBridge }] = await Promise.all([
+    const [{ createWebHost }, { createDataBridge }, avatarVariantTools] = await Promise.all([
       import("./create-host.mjs"),
       // 注意层级：本文件在 public/platforms/android/web-host/ → 上三级才是 public/
       import("../../../shared/bridge/data-bridge.mjs"),
+      import("../../../shared/domain/avatar-variants.mjs"),
     ]);
+    window.__fgoAvatarVariants = avatarVariantTools;
 
     // 与桌面一致：首次运行要保证账号表存在（内含旧数据迁移逻辑）
     const host = createWebHost({ db });

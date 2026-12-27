@@ -283,7 +283,10 @@ function registerIpcHandlers() {
   // ---------------- 缺失头像（界面遇到坏图时单张补齐 / 批量补齐） ----------------
   ipcMain.handle("avatars:ensure", async (event) => backfillAvatars(event));
 
-  ipcMain.handle("avatars:data", async (_event, id) => avatars.getAvatarData(id));
+  ipcMain.handle("avatars:data", async (_event, id, variant) => avatars.getAvatarData(id, variant));
+  ipcMain.handle("avatars:expansion-status", () => avatars.getAvatarExpansionStatus());
+  ipcMain.handle("avatars:expansion-download", async () => avatars.downloadAvatarExpansion());
+  ipcMain.handle("avatars:expansion-delete", async () => avatars.deleteAvatarExpansion());
 
   // ---------------- 缺失的牵绊礼装卡面（更新数据后新礼装没有图，界面按需补） ----------------
   ipcMain.handle("craftfaces:data", async (_event, id) => craftFaces.getCraftFaceData(id));
