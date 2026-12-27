@@ -159,6 +159,12 @@ export function initDb(db: any, schemaVersion = SCHEMA_VERSION): void {
   } catch {
     /* 列已存在 */
   }
+  try {
+    // 眼镜灵衣（メガネ霊衣）属于简易灵衣。早期测试库若写过 glasses，统一并回 simple。
+    db.run("UPDATE servant_costumes SET kind='simple' WHERE kind='glasses'");
+  } catch {
+    /* 老库还没有 kind 列（上面 ALTER 失败时才可能到这里） */
+  }
   setMeta(db, "schema_version", String(schemaVersion));
 }
 

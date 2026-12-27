@@ -814,12 +814,12 @@ check(
 
 check(
   "costume_kind_name_prefix",
-  "灵衣类型只从「更新数据」raw 名称前缀判别：簡易霊衣/简易灵衣、メガネ霊衣/眼镜灵衣；普通名字不猜",
+  "灵衣类型只从「更新数据」raw 名称前缀判别：簡易霊衣/简易灵衣和眼镜灵衣都算简易；普通名字不猜",
 )(() => {
   require_(classifyCostumeKind("簡易霊衣：風王結界") === "simple", "「簡易霊衣：」应判为 simple");
   require_(classifyCostumeKind("简易灵衣：风王结界") === "simple", "「简易灵衣：」应判为 simple");
-  require_(classifyCostumeKind("メガネ霊衣：はじめちゃんグラス") === "glasses", "「メガネ霊衣：」应判为 glasses");
-  require_(classifyCostumeKind("眼镜灵衣：小一眼镜") === "glasses", "「眼镜灵衣：」应判为 glasses");
+  require_(classifyCostumeKind("メガネ霊衣：はじめちゃんグラス") === "simple", "「メガネ霊衣：」属简易，应为 simple");
+  require_(classifyCostumeKind("眼镜灵衣：小一眼镜") === "simple", "「眼镜灵衣：」属简易，应为 simple");
   require_(classifyCostumeKind("オリンピアの体操服") === "normal", "没有前缀的普通灵衣应为 normal");
   require_(classifyCostumeKind("") === "normal", "空字符串应为 normal");
 });

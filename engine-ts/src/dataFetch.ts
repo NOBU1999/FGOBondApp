@@ -1064,14 +1064,13 @@ export const COSTUME_NAME_SOURCE = "https://api.atlasacademy.io/raw/{region}/ser
 const COSTUME_NAME_PREFIX = /^[^：:]{0,8}(?:灵衣|霊衣)[：:]/;
 
 /** 灵衣类型。更新时下载的 raw 里没有独立的类型字段，只能认名称前缀：
- *  「簡易霊衣：…」= 简易灵衣；「メガネ霊衣：…」= 眼镜灵衣（本地先单独一类，不擅自并入简易）；
- *  其余没有前缀的 = 普通灵衣。 */
-export type CostumeKind = "normal" | "simple" | "glasses";
+ *  「簡易霊衣：…」与「メガネ霊衣：…」（眼镜灵衣）都属于简易灵衣；其余没有前缀的 = 普通灵衣。 */
+export type CostumeKind = "normal" | "simple";
 
 export function classifyCostumeKind(rawName: string): CostumeKind {
   const s = String(rawName ?? "").trim();
   if (/^(?:簡易|简易)(?:霊|灵)衣/.test(s)) return "simple";
-  if (/^(?:メガネ|眼鏡|眼镜)(?:霊|灵)衣/.test(s)) return "glasses";
+  if (/^(?:メガネ|眼鏡|眼镜)(?:霊|灵)衣/.test(s)) return "simple";
   return "normal";
 }
 
