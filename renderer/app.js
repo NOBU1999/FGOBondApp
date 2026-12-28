@@ -8209,7 +8209,7 @@ const App = {
           <button class="secondary" @click="clearCurrentExclusion">取消当前选择</button>
           <span class="text-muted">已排除：{{ exclusionTab === 'servant' ? excludedServants.length : excludedCrafts.length }} 项</span>
         </div>
-        <div v-if="exclusionTab === 'servant'" class="exclusion-grid">
+        <div v-if="exclusionTab === 'servant'" class="exclusion-grid servant-exclusion-grid">
           <div
             v-for="s in filteredExclusionServants"
             :key="s.id"

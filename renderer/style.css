@@ -931,6 +931,8 @@ body.drag-selecting .box-cell { cursor: crosshair; }
   justify-content: center;
 }
 .exclusion-cell.exclusion-active { border-color: var(--danger); box-shadow: 0 0 6px rgba(255,0,64,0.5); }
+/* 排除管理：已选的从者头像变淡，和未选中的区分开（冠位名单的 .exclusion-active 不受影响） */
+.servant-exclusion-grid .exclusion-cell.exclusion-active .box-avatar { opacity: 0.45; }
 .exclusion-check {
   position: absolute;
   top: 2px;
