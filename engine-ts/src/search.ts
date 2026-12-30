@@ -2548,6 +2548,41 @@ async function searchTopTeamsCore(
       }
       noPrune[0] = false;
 
+      // 特性礼装 ≤2 张的「小套」定向补搜（仅深入档）。
+      // 2026-12-30 反馈复现：最优队只用到 2 张特性礼装（秩序且善 + 秩序女性），但按原
+      // 「集合价值 × 命中人数」排序只排 637 套里的第 525，分到约 95 条名额；名额里的 scan
+      // 又是前后半区交错，最优的 5 人（按套内命中数排第 2/11/12/13/14）根本没被枚举。
+      // 这类集合只有 55 套：直接按「套内命中数 → servantHeuristic」取前 15 人，穷举 C(15,5)
+      // 套阵容（沿用原 pinned 礼装评估 + 自动补槽）。实测关掉邻域换人也能找到 60882。
+      if (String(req.neighborhood || "standard").toLowerCase() === "deep") {
+        const SMALL_TRAIT_SET_SHORTLIST = 15;
+        noPrune[0] = true;
+        for (const [, combo, members] of sets) {
+          if (combo.length > 2 || members.length < needPlayers) continue;
+          const shortlist = members.slice(0, Math.min(SMALL_TRAIT_SET_SHORTLIST, members.length));
+          const pinCost = craftComboActualCost(ctx, combo, freeBondZeroCost);
+          const pinned: [number, number[]][] = [[pinCost, combo]];
+          for (const cand of combinations(shortlist, needPlayers)) {
+            await pump();
+            checkCancel();
+            if (expired(craftFirstDeadline)) {
+              truncated = true;
+              break;
+            }
+            let lineup = [...cand].sort((a, b) => a - b);
+            lineup = canonicalCombo(lineup, domPc, canonPc);
+            const lineKey = lineup.join(",");
+            if (pcSeen.has(lineKey)) continue;
+            pcSeen.add(lineKey);
+            const extrasTuple = sortedUniqueNums(lineup.filter((sid) => !bp.fixed_servant_ids.has(sid)));
+            if (extrasTuple.length === 0) continue;
+            evaluateExtras(extrasTuple, { craftCombos: pinned });
+            tripTouched.push(extrasTuple);
+          }
+        }
+        noPrune[0] = false;
+      }
+
       if (tripTouched.length > 0) {
         const recheckCount = defaultTripRecheckCount(req);
         const touchedScored: [[number, number], number[]][] = [];
@@ -2633,9 +2668,7 @@ async function searchTopTeamsCore(
 
   // 邻域换人
   const neighborhood = (String(req.neighborhood || "standard") || "standard").toLowerCase();
-  // deep 档（用户主动选「深入」时）：2026-12-30 复现 0.4.8 漏解后把邻域扩到 5 轮。
-  // 只加候选/种子不够：最优解可能要经过两三次 1-换接力（先到中间解，再由它换到最终解）。
-  const neighborhoodRounds = neighborhood === "off" ? 0 : neighborhood === "deep" ? 5 : 2;
+  const neighborhoodRounds = neighborhood === "off" ? 0 : neighborhood === "deep" ? 3 : 2;
   const nbRefineCount = defaultNeighborRefineCount(req);
   const nbPool: number[][] = [];
   if (neighborhoodRounds > 0 && bp.free_servant_positions.length > 0 && nowSec() < refineDeadline) {
@@ -2647,9 +2680,7 @@ async function searchTopTeamsCore(
         const hb = servantHeuristic(ctx, box.get(b)!, traitIds);
         return hb - ha;
       })
-      // deep 档多带一些启发式靠前的池外候选（2026-12-30：黑姬 2.2 与一堆人并列被 30 截掉，
-      // 单次 1-换看不到她）。普通档保持 30。
-      .slice(0, neighborhood === "deep" ? 100 : 30);
+      .slice(0, 30);
     const neighborIds: number[] = [];
     const pushUnique = (sid: number): void => {
       if (!neighborIds.includes(sid)) neighborIds.push(sid);
@@ -2685,9 +2716,8 @@ async function searchTopTeamsCore(
         .sort((a, b) =>
           rankKeyGreater(a.rank_key, b.rank_key) ? -1 : rankKeyGreater(b.rank_key, a.rank_key) ? 1 : 0,
         )
-        // 排除后，新出的同分簇可能占满前 20，把还能 1-换到更优解的种子挤出去；
-        // deep 档多保留到 40（2026-12-30：最优解是在邻域中途出现的，前 20 种子带不到它）。
-        .slice(0, neighborhood === "deep" ? 40 : req.excluded_servant_ids.size > 0 ? 30 : 20)
+        // 排除后，新出的同分簇可能占满前 20，把还能 1-换到更优解的种子挤出去；deep 档多保留一些。
+        .slice(0, neighborhood === "deep" && req.excluded_servant_ids.size > 0 ? 30 : 20)
         .filter((e) => e.servant_set.length > 0);
       if (seeds.length === 0) break;
 
