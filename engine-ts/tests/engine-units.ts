@@ -1274,6 +1274,33 @@ check(
 });
 
 check(
+  "deep_craft_small_trait_set_shortlist",
+  "深入档 + 礼装优先：两张特性礼装按套内命中取前 15 人穷举，应补回旧逻辑漏掉的最优队（反馈串 60882，旧 58488）",
+  { needsCtx: true },
+)(async () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "deep-craft-small-trait-set.request.json.gz");
+  if (!fs.existsSync(fixture)) throw new Skip("缺少小套特性礼装回归夹具");
+  const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(fixture)).toString("utf8"));
+  const req = parseRequest(raw);
+  const dbPath = DB_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+  if (!dbPath) throw new Skip("本地没有 db/game.db");
+  const ctx = withServantCostOverrides(await loadContext(dbPath, "jp", true), costOverridesOf(req.box));
+  const res = await searchTopTeams(ctx, req, null, null);
+  const rows = (res.top20 ?? []) as any[];
+  if (!rows.length) throw new Skip("小套特性礼装回归请求没出结果");
+  const top = rows[0];
+  require_(Number(top.totalBondPoints) >= 60882 - 1e-9, `top1 总牵绊应至少 60882，实际 ${top.totalBondPoints}`);
+  require_(Number(top.totalMultiplier) >= 11.2 - 1e-9, `top1 倍率应至少 11.2，实际 ${top.totalMultiplier}`);
+  require_(Number(top.costUsed) <= 117, `top1 Cost 超上限：${top.costUsed}`);
+  const topIds = (top.team ?? [])
+    .filter((m: any) => !m.isSupport)
+    .map((m: any) => Number(m.servantId))
+    .sort((a: number, b: number) => a - b);
+  require_(topIds.includes(106200), `top1 应包含旧逻辑漏掉的黑姬（106200），实际玩家从者 ${topIds.join(",")}`);
+  console.log(`       · top1 ${Number(top.totalMultiplier).toFixed(3)} / ${top.totalBondPoints} / Cost ${top.costUsed}｜${topIds.join(",")}`);
+});
+
+check(
   "autocrown_craft_local_search_no_duplicate",
   "自动冠位换位后的礼装 1-换必须从当前最优队改一格：不得把同队已拿走的不可重复礼装又放回另一格",
   {},
