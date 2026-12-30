@@ -2633,7 +2633,9 @@ async function searchTopTeamsCore(
 
   // 邻域换人
   const neighborhood = (String(req.neighborhood || "standard") || "standard").toLowerCase();
-  const neighborhoodRounds = neighborhood === "off" ? 0 : neighborhood === "deep" ? 3 : 2;
+  // deep 档（用户主动选「深入」时）：2026-12-30 复现 0.4.8 漏解后把邻域扩到 5 轮。
+  // 只加候选/种子不够：最优解可能要经过两三次 1-换接力（先到中间解，再由它换到最终解）。
+  const neighborhoodRounds = neighborhood === "off" ? 0 : neighborhood === "deep" ? 5 : 2;
   const nbRefineCount = defaultNeighborRefineCount(req);
   const nbPool: number[][] = [];
   if (neighborhoodRounds > 0 && bp.free_servant_positions.length > 0 && nowSec() < refineDeadline) {
@@ -2645,7 +2647,9 @@ async function searchTopTeamsCore(
         const hb = servantHeuristic(ctx, box.get(b)!, traitIds);
         return hb - ha;
       })
-      .slice(0, 30);
+      // deep 档多带一些启发式靠前的池外候选（2026-12-30：黑姬 2.2 与一堆人并列被 30 截掉，
+      // 单次 1-换看不到她）。普通档保持 30。
+      .slice(0, neighborhood === "deep" ? 100 : 30);
     const neighborIds: number[] = [];
     const pushUnique = (sid: number): void => {
       if (!neighborIds.includes(sid)) neighborIds.push(sid);
@@ -2681,8 +2685,9 @@ async function searchTopTeamsCore(
         .sort((a, b) =>
           rankKeyGreater(a.rank_key, b.rank_key) ? -1 : rankKeyGreater(b.rank_key, a.rank_key) ? 1 : 0,
         )
-        // 排除后，新出的同分簇可能占满前 20，把还能 1-换到更优解的种子挤出去；deep 档多保留一些。
-        .slice(0, neighborhood === "deep" && req.excluded_servant_ids.size > 0 ? 30 : 20)
+        // 排除后，新出的同分簇可能占满前 20，把还能 1-换到更优解的种子挤出去；
+        // deep 档多保留到 40（2026-12-30：最优解是在邻域中途出现的，前 20 种子带不到它）。
+        .slice(0, neighborhood === "deep" ? 40 : req.excluded_servant_ids.size > 0 ? 30 : 20)
         .filter((e) => e.servant_set.length > 0);
       if (seeds.length === 0) break;
 
