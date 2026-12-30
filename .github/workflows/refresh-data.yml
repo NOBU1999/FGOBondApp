@@ -2,8 +2,8 @@ name: Refresh game data
 
 on:
   schedule:
-    # 每天北京时间 18:00（UTC 10:00）尝试一次；GitHub 的定时任务可能延迟。
-    - cron: "0 10 * * *"
+    # 每天北京时间 19:10（UTC 11:10）尝试一次；GitHub 的定时任务可能延迟。
+    - cron: "10 11 * * *"
   workflow_dispatch:
 
 permissions:
