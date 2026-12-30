@@ -2035,6 +2035,15 @@ label.team-config-check {
   .board-area { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; }
   .result-board { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 
+  /* 职阶角标：桌面保留之前放大的 44 / 34，但手机 6 列结果格只有 ~50px 宽，
+     固定 34px 会盖住大半头像（2026-12-30 用户反馈太大）⇒ 窄屏单独缩小；
+     给冠位星标 / 固定锁的让位跟着收回来。 */
+  .class-badge.cell-class-badge { width: 30px; height: 30px; }
+  .class-badge.mini-class-badge { width: 20px; height: 20px; }
+  .cell-servant.with-class-badge .crown-star { left: 32px; }
+  .mini-servant.with-class-badge .mini-fixed,
+  .mini-servant.with-class-badge .mini-crown-star { left: 21px; }
+
   /* 方格必须"真方"：高度只跟宽度走，不被内容顶破。两个元凶：
        1) 礼装格有固定 min-height（主面板 92px / 方案板 52px）→ 列宽小于它就卡住不再变矮；
        2) 从者格的头像 height:100% 会按图片固有高度把格子顶高（flex 项的自动最小尺寸）
