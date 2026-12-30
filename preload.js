@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld("fgo", {
   getDiagnosticLog: () => ipcRenderer.invoke("log:read"),
   clearDiagnosticLog: () => ipcRenderer.invoke("log:clear"),
   checkAppUpdate: () => ipcRenderer.invoke("app:check-update"),
+  getChangelog: () => ipcRenderer.invoke("app:get-changelog"),
   // 引擎外壳（高级设置，需重启）
   getEngineIsolation: () => ipcRenderer.invoke("engine:isolation-get"),
   setEngineIsolation: (enabled) => ipcRenderer.invoke("engine:isolation-set", Boolean(enabled)),

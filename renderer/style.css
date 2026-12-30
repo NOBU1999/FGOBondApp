@@ -113,6 +113,26 @@ body {
 .app-update-checks { margin-top: 8px; font-size: 12px; }
 .app-update-checks summary { cursor: pointer; color: var(--muted); }
 
+/* 更新日志（从 GitHub Releases 获取；只显示每版的更新内容） */
+.changelog-modal { width: 720px; max-width: calc(100vw - 32px); }
+.changelog-toolbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; margin: 2px 0 8px; }
+.changelog-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.changelog-list { max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.changelog-item { border-top: 1px solid var(--border); }
+.changelog-item:last-child { border-bottom: 1px solid var(--border); }
+.changelog-summary { display: flex; align-items: center; gap: 8px; padding: 8px 4px; cursor: pointer; }
+.changelog-version { font-size: 14px; font-weight: 700; color: var(--accent); }
+.changelog-date { font-size: 12px; }
+.changelog-current { font-size: 11px; color: var(--ok); border: 1px solid var(--ok); border-radius: 4px; padding: 0 5px; }
+.changelog-notes { padding: 2px 6px 10px 10px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.changelog-notes h4 { margin: 12px 0 4px; font-size: 13.5px; color: var(--accent); }
+.changelog-notes p { margin: 3px 0; white-space: pre-wrap; }
+.changelog-notes .changelog-li { position: relative; margin: 2px 0; padding-left: 12px; }
+.changelog-notes .changelog-li::before { content: "·"; position: absolute; left: 2px; color: var(--muted); }
+.changelog-notes .changelog-code { font-family: monospace; font-size: 12px; color: var(--muted); margin: 1px 0; white-space: pre-wrap; }
+.changelog-state { padding: 22px 8px; text-align: center; color: var(--muted); font-size: 13px; }
+.changelog-state.error { color: var(--danger); display: flex; flex-direction: column; gap: 8px; align-items: center; }
+
 /* 启动时自动检测到新版本的提醒弹窗 */
 .update-notice-panel { max-width: calc(100vw - 32px); }
 .update-notice-text { margin: 6px 0 0; line-height: 1.65; font-size: 14px; }

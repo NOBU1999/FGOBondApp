@@ -27,6 +27,7 @@ export const PLATFORM_METHODS = Object.freeze([
   "getDiagnosticLog",
   "clearDiagnosticLog",
   "checkAppUpdate",
+  "getChangelog",
   "openExternal",
   // 引擎外壳（v0.3.8 第 2 项）：桌面端可在「设置 → 高级」切换到独立子进程（需重启）；
   // 安卓端的引擎本来就在独立 Worker 里，返回 supported=false 即可。

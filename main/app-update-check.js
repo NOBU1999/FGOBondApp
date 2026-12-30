@@ -18,10 +18,12 @@ const fs = require("fs");
 const path = require("path");
 const { app, shell } = require("electron");
 const { getAppRoot } = require("./paths");
+const { extractReleaseNotes } = require("../shared/domain/release-notes.mjs");
 
 const OWNER = "NOBU1999";
 const REPO = "FGOBondApp";
 const GITHUB_RELEASES = `https://github.com/${OWNER}/${REPO}/releases`;
+const GITHUB_RELEASES_API = `https://api.github.com/repos/${OWNER}/${REPO}/releases?per_page=20`;
 const BILIBILI_DYNAMIC = "https://space.bilibili.com/431124482/dynamic";
 
 const SOURCES = [
@@ -134,7 +136,7 @@ function parseSource(source, text) {
     return {
       version: version.raw,
       releaseUrl: data.html_url || GITHUB_RELEASES,
-      notes: String(data.body || "").slice(0, 500),
+      notes: extractReleaseNotes(data.body || ""),
       publishedAt: data.published_at || "",
     };
   }
@@ -200,6 +202,40 @@ async function checkAppUpdate() {
   };
 }
 
+/**
+ * 更新日志：取 GitHub Releases 列表（最近 20 个正式发布），每版只保留更新内容，
+ * 去掉下载 / 安装 / 隐私 / 校验等尾部杂项。只读，不写文件。
+ */
+async function getChangelog() {
+  const current = currentVersion();
+  try {
+    const text = await fetchText(GITHUB_RELEASES_API, { timeoutMs: 15000 });
+    const data = JSON.parse(text);
+    if (!Array.isArray(data)) throw new Error("GitHub 返回的格式不对");
+    const releases = data
+      .filter((r) => r && !r.draft && !r.prerelease)
+      .map((r) => {
+        const v = parseVersion(r.tag_name || r.name);
+        if (!v) return null;
+        const notes = extractReleaseNotes(r.body || "");
+        if (!notes) return null;
+        return {
+          version: v.raw,
+          tag: String(r.tag_name || `v${v.raw}`),
+          publishedAt: r.published_at || "",
+          url: r.html_url || GITHUB_RELEASES,
+          notes,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => compareVersion(b.version, a.version));
+    if (!releases.length) throw new Error("没有可显示的更新日志");
+    return { ok: true, current, releases };
+  } catch (err) {
+    return { ok: false, current, releases: [], message: String((err && err.message) || err) };
+  }
+}
+
 /** 界面请求用系统浏览器打开链接（只放行白名单里的站点） */
 function openExternal(url) {
   let parsed;
@@ -215,4 +251,4 @@ function openExternal(url) {
   return { ok: true, url: parsed.toString() };
 }
 
-module.exports = { checkAppUpdate, openExternal, GITHUB_RELEASES, BILIBILI_DYNAMIC, EXTERNAL_HOSTS };
+module.exports = { checkAppUpdate, getChangelog, openExternal, GITHUB_RELEASES, BILIBILI_DYNAMIC, EXTERNAL_HOSTS };

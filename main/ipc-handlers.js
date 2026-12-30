@@ -204,6 +204,17 @@ function registerIpcHandlers() {
     }
   });
 
+  // 更新日志：从 GitHub Releases 取最近 20 个版本的更新说明（去掉下载/校验等尾部杂项）
+  ipcMain.handle("app:get-changelog", async () => {
+    const result = await appUpdate.getChangelog();
+    diagLog(
+      result.ok
+        ? `读取更新日志：${(result.releases || []).length} 个版本`
+        : `读取更新日志失败：${result.message || "未知原因"}`
+    );
+    return result;
+  });
+
   // 用系统浏览器打开链接（只放行白名单里的站点，见 main/app-update-check.js）
   ipcMain.handle("app:open-external", (_event, url) => appUpdate.openExternal(url));
 

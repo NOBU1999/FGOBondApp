@@ -384,6 +384,7 @@
     },
   ];
   const GITHUB_RELEASES_URL = "https://github.com/NOBU1999/FGOBondApp/releases";
+  const GITHUB_RELEASES_API = "https://api.github.com/repos/NOBU1999/FGOBondApp/releases?per_page=20";
   const BILIBILI_DYNAMIC_URL = "https://space.bilibili.com/431124482/dynamic";
 
   function parseVersion(text) {
@@ -418,6 +419,12 @@
     const current = currentAppVersion();
     const checks = [];
     const candidates = [];
+    let extractNotes = (text) => String(text || "").slice(0, 500);
+    try {
+      ({ extractReleaseNotes: extractNotes } = await import("../../../shared/domain/release-notes.mjs"));
+    } catch (_) {
+      /* 兜底：共用截取模块没加载到就仍显示前 500 字 */
+    }
     for (const source of UPDATE_SOURCES) {
       try {
         const resp = await fetch(source.url, { cache: "no-store" });
@@ -448,7 +455,7 @@
           candidates.push({
             version: v.raw,
             releaseUrl: data.html_url || GITHUB_RELEASES_URL,
-            notes: String(data.body || "").slice(0, 500),
+            notes: extractNotes(data.body || ""),
             source,
           });
         } else {
@@ -496,6 +503,41 @@
       bilibiliUrl: BILIBILI_DYNAMIC_URL,
       androidNote: "安卓版请下载新版 APK 覆盖安装（个人数据保留）",
     };
+  };
+  // 更新日志：取 GitHub Releases 列表（最近 20 个正式发布），每版只保留更新内容。
+  api.getChangelog = async () => {
+    const current = currentAppVersion();
+    try {
+      const resp = await fetch(GITHUB_RELEASES_API, {
+        cache: "no-store",
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (!Array.isArray(data)) throw new Error("GitHub 返回的格式不对");
+      const { extractReleaseNotes } = await import("../../../shared/domain/release-notes.mjs");
+      const releases = data
+        .filter((r) => r && !r.draft && !r.prerelease)
+        .map((r) => {
+          const v = parseVersion(r.tag_name || r.name);
+          if (!v) return null;
+          const notes = extractReleaseNotes(r.body || "");
+          if (!notes) return null;
+          return {
+            version: v.raw,
+            tag: String(r.tag_name || `v${v.raw}`),
+            publishedAt: r.published_at || "",
+            url: r.html_url || GITHUB_RELEASES_URL,
+            notes,
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => (versionNewer(a.version, b.version) ? -1 : versionNewer(b.version, a.version) ? 1 : 0));
+      if (!releases.length) throw new Error("没有可显示的更新日志");
+      return { ok: true, current, releases };
+    } catch (err) {
+      return { ok: false, current, releases: [], message: String((err && err.message) || err) };
+    }
   };
   // 用系统浏览器打开链接（安卓走 WebView 的外链处理）
   api.openExternal = async (url) => {

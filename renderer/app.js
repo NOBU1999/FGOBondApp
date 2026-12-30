@@ -602,6 +602,11 @@ const App = {
       // 启动时自动检测到新版本后的提醒弹窗（与「版本与更新信息」里的手动检查结果分开，互不干扰）
       updateNoticeInfo: null,
       updateNoticeVisible: false,
+      // 更新日志（从 GitHub Releases 远端获取；只显示每版的更新内容）
+      changelogVisible: false,
+      changelogLoading: false,
+      changelogError: "",
+      changelogReleases: [],
     };
   },
   computed: {
@@ -1129,6 +1134,7 @@ const App = {
         [this.presetModalVisible, () => { this.presetModalVisible = false; }],
         [this.updateNoticeVisible, () => this.closeUpdateNotice()],
         [this.updateModalVisible, () => this.closeUpdateModal()],
+        [this.changelogVisible, () => this.closeChangelog()],
         [this.servantDetail.visible, () => { this.servantDetail.visible = false; }],
         [this.servantAttr.visible, () => this.closeServantAttr()],
         [this.resultInfo.visible, () => this.closeResultInfo()],
@@ -6764,6 +6770,64 @@ const App = {
         this.appUpdateChecking = false;
       }
     },
+    /** 打开「更新日志」弹窗：从 GitHub Releases 获取最近版本的更新说明 */
+    async openChangelog() {
+      this.changelogVisible = true;
+      await this.loadChangelog();
+    },
+    closeChangelog() {
+      this.changelogVisible = false;
+    },
+    async loadChangelog(loader) {
+      if (this.changelogLoading) return;
+      const get = typeof loader === "function" ? loader : (window.fgo && window.fgo.getChangelog);
+      if (typeof get !== "function") {
+        this.changelogError = "当前版本不支持更新日志";
+        return;
+      }
+      this.changelogLoading = true;
+      this.changelogError = "";
+      try {
+        const res = await get();
+        if (res && res.ok && Array.isArray(res.releases)) {
+          this.changelogReleases = res.releases;
+          if (!res.releases.length) this.changelogError = "暂时没有可显示的更新日志";
+        } else {
+          this.changelogReleases = [];
+          this.changelogError = (res && res.message) || "获取更新日志失败";
+        }
+      } catch (e) {
+        this.changelogReleases = [];
+        this.changelogError = (e && e.message) || String(e);
+      } finally {
+        this.changelogLoading = false;
+      }
+    },
+    /** GitHub 的发布时间（UTC）只显示日期 */
+    changelogDate(iso) {
+      return String(iso || "").slice(0, 10);
+    },
+    /**
+     * 把更新日志里的简单 Markdown 渲染成安全的 HTML（只保留标题 / 列表 / 加粗）：
+     * 所有文字都先经 manualInlineHtml 转义。
+     */
+    changelogNotesHtml(notes) {
+      const out = [];
+      let inFence = false;
+      for (const raw of String(notes || "").replace(/\r\n?/g, "\n").split("\n")) {
+        const line = raw.replace(/\s+$/, "");
+        const t = line.trim();
+        if (/^```/.test(t)) { inFence = !inFence; continue; }
+        if (!t) continue;
+        if (inFence) { out.push(`<p class="changelog-code">${manualInlineHtml(line)}</p>`); continue; }
+        const h = t.match(/^#{1,4}\s+(.+)$/);
+        if (h) { out.push(`<h4>${manualInlineHtml(h[1])}</h4>`); continue; }
+        const li = t.match(/^(?:[-*]|\d+[.)])\s+(.+)$/);
+        if (li) { out.push(`<div class="changelog-li">${manualInlineHtml(li[1])}</div>`); continue; }
+        out.push(`<p>${manualInlineHtml(t)}</p>`);
+      }
+      return out.join("");
+    },
     /**
      * 启动时自动检查软件更新：有新版就弹提醒；与「版本与更新信息」里的手动检查结果分开，互不干扰。
      * 可不传 checker（生产用 window.fgo.checkAppUpdate）；测试可注入假的检查函数。
@@ -8442,6 +8506,7 @@ const App = {
         </p>
         <div class="update-notice-actions">
           <button class="primary" @click="openUpdateNoticeLink">跳转更新链接</button>
+          <button class="secondary" @click="openChangelog">查看更新内容</button>
           <button class="secondary" @click="snoozeUpdateReminder">过段时间提醒我</button>
           <button class="secondary" @click="closeUpdateNotice">关闭</button>
         </div>
@@ -8484,6 +8549,7 @@ const App = {
             <button class="secondary" :disabled="appUpdateChecking" @click="checkAppUpdate">
               {{ appUpdateChecking ? '正在检查…' : '🔍 检查软件更新' }}
             </button>
+            <button class="secondary" @click="openChangelog">📜 更新日志</button>
           </div>
           <div v-if="appUpdateError" class="panel error" style="margin-top:8px">{{ appUpdateError }}</div>
           <div v-if="appUpdate" class="app-update-result" :class="appUpdate.hasUpdate ? 'newer' : 'latest'">
@@ -8522,6 +8588,38 @@ const App = {
         <div v-if="updateResult && updateTitle !== '版本与更新信息'" class="update-result">
           <div class="text-muted" style="margin-bottom:4px">更新结果</div>
           <pre style="white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto">{{ JSON.stringify(updateResult, null, 2) }}</pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- 更新日志（从 GitHub Releases 获取；只显示每版的更新内容） -->
+    <div v-if="changelogVisible" class="modal-mask" @click.self="closeChangelog">
+      <div class="modal-panel box-modal changelog-modal">
+        <div class="overlay-head">
+          <h2>更新日志</h2>
+          <button class="secondary" @click="closeChangelog">✕</button>
+        </div>
+        <div class="changelog-toolbar">
+          <span class="text-muted">来自 GitHub Releases，只显示各版本的更新内容</span>
+          <span class="changelog-actions">
+            <button class="secondary" :disabled="changelogLoading" @click="loadChangelog">刷新</button>
+            <button class="secondary" @click="openExternalLink('https://github.com/NOBU1999/FGOBondApp/releases')">在 GitHub 查看</button>
+          </span>
+        </div>
+        <div v-if="changelogLoading" class="changelog-state">正在获取更新日志…</div>
+        <div v-else-if="changelogError" class="changelog-state error">
+          <div>{{ changelogError }}</div>
+          <button class="secondary" @click="loadChangelog">重试</button>
+        </div>
+        <div v-else class="changelog-list">
+          <details v-for="(rel, idx) in changelogReleases" :key="rel.tag || rel.version" class="changelog-item" :open="idx === 0">
+            <summary class="changelog-summary">
+              <span class="changelog-version">v{{ rel.version }}</span>
+              <span class="text-muted changelog-date">{{ changelogDate(rel.publishedAt) }}</span>
+              <span v-if="rel.version === (info && info.version)" class="changelog-current">当前版本</span>
+            </summary>
+            <div class="changelog-notes" v-html="changelogNotesHtml(rel.notes)"></div>
+          </details>
         </div>
       </div>
     </div>
