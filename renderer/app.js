@@ -365,6 +365,7 @@ const App = {
       localAvatars: {}, // 运行时补下来的头像（id -> data URL）
       avatarTried: {}, // 已经尝试补过的 id（避免反复请求）
       avatarOverrides: {}, // 从者单独指定的头像（id -> "1".."4" / "costume_<id>"），缺省跟随全局
+      bondStateOverrides: {}, // 从者单独指定的满绊判定（id -> "max" | "notMax"）；缺省跟随等级和全局
       avatarVariantUrls: {}, // 已读取的头像变体 data URL（`${id}:${variant}` -> data URL）
       avatarVariantFailed: {}, // 当前静态数据里还没下载到的变体（避免反复请求）
       avatarVariantRequestSeq: 0,
@@ -456,6 +457,9 @@ const App = {
       targetServantKeyword: "",
       overlay: { visible: false, slotIndex: null, target: "servant", craftIndex: 0, keyword: "", classFilter: [], rarityFilter: "all", ownedOnly: true, craftType: "bond", sortBy: "collectionNo", sortOrder: "desc" },
       boxModalVisible: false,
+      // Box 管理里的「恢复Box默认 / 导入抓包数据」确认框：是否同时恢复从者单独设置（默认不勾）
+      boxResetPrompt: { visible: false, kind: "", includeOverrides: false },
+      captureResetOverridesOnImport: false,
       exclusionModalVisible: false,
       exclusionTab: "servant",
       exclusionKeyword: "",
@@ -1017,7 +1021,7 @@ const App = {
         // 损坏的本地设置忽略即可
       }
       this.pageSize = Number(this.resultSettings.pageSize) || 50;
-      this.loadAvatarOverrides();
+      this.loadServantOverrides();
       this.resultSettings.avatarStage = this.normalizeAvatarStageChoice(this.resultSettings.avatarStage);
       // 头像扩展是否已下载决定阶段下拉是否可用；未下载时会把非第 1 阶段的选择放回默认。
       await this.loadAvatarExpansionStatus();
@@ -1125,6 +1129,7 @@ const App = {
       const modalLayers = [
         [this.overlay.visible, () => this.closeOverlay()],
         [this.boxModalVisible, () => { this.boxModalVisible = false; }],
+        [this.boxResetPrompt && this.boxResetPrompt.visible, () => this.cancelBoxResetPrompt()],
         [this.batchModalVisible, () => { this.batchModalVisible = false; }],
         [this.customModalVisible, () => this.closeCustomManager()],
         [this.exclusionModalVisible, () => { this.exclusionModalVisible = false; }],
@@ -1546,7 +1551,7 @@ const App = {
       let maxBondCount = 0;
       (displayedTeam || []).forEach((m) => {
         if (!m || m.isSupport) return;
-        const f = this.bondFlagsFor((this.box && this.box[m.servantId]) || {});
+        const f = this.bondFlagsFor((this.box && this.box[m.servantId]) || {}, m.servantId);
         if (f.maxBond && f.switch1) maxBondCount += 1;
       });
       return {
@@ -1577,7 +1582,7 @@ const App = {
       const traits = new Set(forms[form] || []);
       const trait = BondMath.traitBonus(traits, ctxInfo.traitCrafts);
       const b = (this.box && this.box[sid]) || {};
-      const flags = this.bondFlagsFor(b);
+      const flags = this.bondFlagsFor(b, sid);
       const disabled = !!(flags.maxBond && !flags.switch2);
       const flat = disabled ? 0 : BondMath.flatBonus(traits, ctxInfo.effectCrafts);
       const details = disabled
@@ -2596,7 +2601,7 @@ const App = {
       const coverage = new Set();
       const missing = [];
       for (const m of players) {
-        const flags = this.bondFlagsFor((this.box && this.box[m.servantId]) || {});
+        const flags = this.bondFlagsFor((this.box && this.box[m.servantId]) || {}, m.servantId);
         if (flags.maxBond && !flags.switch2) continue; // 引擎：这一位倍率记 0，特性也不计命中
         // 形态跟着「这一位在界面上用的那个形态」走（换人 / 换礼装后由 recomputeMemberBonus 写好）
         const traits = (forms[m.servantId] || {})[String(m.stage || "fourth")];
@@ -3143,38 +3148,76 @@ const App = {
       const v = this.normalizeAvatarStageChoice(stage);
       return v === "latest" ? "最新灵衣" : "第" + v + "阶段";
     },
-    loadAvatarOverrides() {
+    /**
+     * 从者单独设置这一组数据（本机 localStorage，不进个人数据文件）：
+     *   { avatar: { id: 头像阶段/灵衣 }, bondState: { id: "max" | "notMax" } }
+     * 旧版的 fgoBondApp.avatarOverrides 作为迁移来源读入（新键存在后就不再读旧键）。
+     */
+    loadServantOverrides() {
+      let avatar = {};
+      let bond = {};
+      let migrated = false;
       try {
-        const raw = localStorage.getItem("fgoBondApp.avatarOverrides"); // platform-ok 纯显示偏好，与 resultSettings 同用 localStorage
-        const obj = raw ? JSON.parse(raw) : {};
-        const clean = {};
-        let changed = false;
-        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-          for (const [id, val] of Object.entries(obj)) {
-            const sid = Number(id);
-            if (!(sid > 0)) continue;
-            if (["1", "2", "3", "4"].includes(val) || /^costume_\d+$/.test(String(val))) {
-              clean[String(sid)] = val;
-            } else if (val === "latest") {
-              // 单个从者的「最新灵衣」选项已取消：旧值落到当前最新普通灵衣（同样跳过简易），下拉显示具体项。
-              const cid = this.servantLatestCostumeId(sid);
-              if (cid) clean[String(sid)] = `costume_${cid}`;
-              changed = true;
-            }
+        const raw = localStorage.getItem("fgoBondApp.servantOverrides");
+        let group = null;
+        if (raw) {
+          try { group = JSON.parse(raw); } catch (_) { group = null; }
+        }
+        if (group && typeof group === "object" && !Array.isArray(group)) {
+          avatar = group.avatar && typeof group.avatar === "object" ? group.avatar : {};
+          bond = group.bondState && typeof group.bondState === "object" ? group.bondState : {};
+        } else {
+          // 迁移旧版的单独头像设置
+          const legacyRaw = localStorage.getItem("fgoBondApp.avatarOverrides");
+          if (legacyRaw) {
+            try { avatar = JSON.parse(legacyRaw) || {}; } catch (_) { avatar = {}; }
+            migrated = true;
           }
         }
-        this.avatarOverrides = clean;
-        if (changed) this.persistAvatarOverrides();
       } catch (_) {
-        this.avatarOverrides = {};
+        avatar = {};
+        bond = {};
       }
+      const clean = {};
+      for (const [id, val] of Object.entries(avatar || {})) {
+        const sid = Number(id);
+        if (!(sid > 0)) continue;
+        if (["1", "2", "3", "4"].includes(val) || /^costume_\d+$/.test(String(val))) {
+          clean[String(sid)] = val;
+        } else if (val === "latest") {
+          // 单个从者的「最新灵衣」选项已取消：旧值落到当前最新普通灵衣（同样跳过简易），下拉显示具体项。
+          const cid = this.servantLatestCostumeId(sid);
+          if (cid) clean[String(sid)] = `costume_${cid}`;
+          migrated = true;
+        }
+      }
+      const cleanBond = {};
+      for (const [id, val] of Object.entries(bond || {})) {
+        const sid = Number(id);
+        if (!(sid > 0)) continue;
+        if (val === "max" || val === "notMax") cleanBond[String(sid)] = val;
+        else migrated = true;
+      }
+      this.avatarOverrides = clean;
+      this.bondStateOverrides = cleanBond;
+      if (migrated) this.persistServantOverrides();
     },
-    persistAvatarOverrides() {
+    /** 兼容旧名字：现在头像单独设置和满绊判定存在同一组数据里 */
+    loadAvatarOverrides() {
+      this.loadServantOverrides();
+    },
+    persistServantOverrides() {
       try {
-        localStorage.setItem("fgoBondApp.avatarOverrides", JSON.stringify(this.avatarOverrides || {})); // platform-ok 纯显示偏好
+        localStorage.setItem("fgoBondApp.servantOverrides", JSON.stringify({ // platform-ok 本机从者单独设置（纯偏好）
+          avatar: this.avatarOverrides || {},
+          bondState: this.bondStateOverrides || {},
+        }));
       } catch (_) {
         /* 本地存储不可用时仅本次生效 */
       }
+    },
+    persistAvatarOverrides() {
+      this.persistServantOverrides();
     },
     servantAvatarPreference(id) {
       const v = this.avatarOverrides && this.avatarOverrides[String(id)];
@@ -4219,8 +4262,11 @@ const App = {
      *   · 自身记 0 ⇐ 等级 ≥ 当前上限
      * 等级没填过（老数据 / 纯手勾）⇒ 原样沿用用户勾的那三个标记，不猜。
      * 「计算设置 → 视为非满绊」打开时：全员强制"自身参与收益"（25% 不受影响）。
+     * 从者单独设置（第二个参数 id；只对计算/显示调用传入，写回 Box 标记时不传）：
+     *   "notMax" = 视为非满绊（强制自身参与收益，同全局）；"max" = 视为满绊（maxBond 记真、自身收益记 0）。
+     *   id 缺省/未设置 = 自动跟随等级和全局设置。
      */
-    bondFlagsFor(b) {
+    bondFlagsFor(b, id) {
       const rank = Number((b && b.bondRank) || 0);
       const max = Number((b && b.bondMaxRank) || 0);
       let maxBond;
@@ -4236,9 +4282,33 @@ const App = {
         switch1 = !!(b && b.switch1);
         switch2 = !!(b && b.switch2);
       }
-      // 防御：这个方法也会被"同分替补重算"这类轻量路径调用，resultSettings 不一定挂得上
-      if (this.resultSettings && this.resultSettings.ignoreMaxBond) switch2 = true;
+      const bondStateOverride =
+        id !== null && id !== undefined && this.bondStateOverrides
+          ? this.bondStateOverrides[String(id)]
+          : "";
+      if (bondStateOverride === "max") {
+        maxBond = true;
+        switch2 = false;
+      } else if (bondStateOverride === "notMax") {
+        switch2 = true;
+      } else if (this.resultSettings && this.resultSettings.ignoreMaxBond) {
+        // 防御：这个方法也会被"同分替补重算"这类轻量路径调用，resultSettings 不一定挂得上
+        switch2 = true;
+      }
       return { maxBond, switch1, switch2 };
+    },
+    /** 从者单独设置的「满绊判定」："" / "max" / "notMax" */
+    bondStateOverride(id) {
+      const v = this.bondStateOverrides && this.bondStateOverrides[String(id)];
+      return v === "max" || v === "notMax" ? v : "";
+    },
+    setBondStateOverride(id, value) {
+      const sid = String(id);
+      const next = Object.assign({}, this.bondStateOverrides || {});
+      if (value === "max" || value === "notMax") next[sid] = value;
+      else delete next[sid];
+      this.bondStateOverrides = next;
+      this.persistServantOverrides();
     },
     /** 把按等级推导出来的标记写回 Box（让界面上的"绊"角标、筛选、发送内容三者一致）。 */
     syncBondFlags() {
@@ -4706,13 +4776,44 @@ const App = {
       await this.persistBox();
       this.batchImportMessage = "已恢复默认：所有从者个人/光环加成为 0";
     },
+    /** 点「恢复Box默认」：先弹确认框；是否顺带恢复从者单独设置由用户勾选（默认不勾） */
     resetBox() {
-      if (!confirm("此操作将清空所有Box勾选、满绊标记、灵基阶段、个人加成设置，是否继续？")) return;
+      this.boxResetPrompt = { visible: true, kind: "reset", includeOverrides: false };
+    },
+    /** 点「导入抓包数据」：先提醒会重写 Box；同样可勾选是否恢复从者单独设置（默认不勾） */
+    promptCaptureImport() {
+      this.boxResetPrompt = { visible: true, kind: "capture", includeOverrides: false };
+    },
+    cancelBoxResetPrompt() {
+      this.boxResetPrompt = { visible: false, kind: "", includeOverrides: false };
+      this.captureResetOverridesOnImport = false;
+    },
+    /** 清空「从者单独设置」这一组数据（头像阶段/灵衣 + 满绊判定）；不动全局设置 */
+    clearServantOverrides() {
+      this.avatarOverrides = {};
+      this.bondStateOverrides = {};
+      this.persistServantOverrides();
+      this.avatarVariantFailed = {};
+      try {
+        if (typeof this.refreshAvatarVariantUrls === "function") this.refreshAvatarVariantUrls();
+      } catch (_) { /* 显示层刷新失败不影响已清的数据 */ }
+    },
+    confirmBoxResetPrompt() {
+      const prompt = this.boxResetPrompt || {};
+      const includeOverrides = !!prompt.includeOverrides;
+      const kind = prompt.kind;
+      this.boxResetPrompt = { visible: false, kind: "", includeOverrides: false };
+      if (kind === "capture") {
+        this.captureResetOverridesOnImport = includeOverrides;
+        this.triggerCaptureImport();
+        return;
+      }
       this.servants.forEach((s) => {
         this.box[s.id] = { checked: false, stage: "fourth", maxBond: false, switch1: false, switch2: false, personalBonus: 0, auraBonus: 0, bondRank: 0, bondMaxRank: 0, bondRemain: null, costOverride: null };
       });
       this.slots = makeSlots();
       this.persistBox();
+      if (includeOverrides) this.clearServantOverrides();
     },
     async reloadBoxFromServer() {
       const userBox = await window.fgo.getUserBox(this.activeAccountId);
@@ -4824,10 +4925,17 @@ const App = {
     async onCaptureFile(e) {
       const file = e.target.files && e.target.files[0];
       e.target.value = "";
-      if (!file) return;
+      if (!file) {
+        this.captureResetOverridesOnImport = false;
+        return;
+      }
+      const resetOverrides = !!this.captureResetOverridesOnImport;
+      this.captureResetOverridesOnImport = false;
       try {
         const text = await file.text();
         const result = await window.fgo.importCapture(text, this.activeAccountId);
+        // 导入成功后才动单独设置（导入失败不丢用户设置）；默认 resetOverrides=false 时保留
+        if (resetOverrides) this.clearServantOverrides();
         alert(`已导入到账号「${this.activeAccountName()}」：持有从者 ${result.servants} 位，满绊 ${result.maxBond} 位`);
         await this.reloadBoxFromServer();
         this.refreshAccounts();
@@ -6316,7 +6424,7 @@ const App = {
     buildPayload() {
       const box = this.ownedServants.map((s) => {
         const b = this.box[s.id];
-        const f = this.bondFlagsFor(b);          // 按牵绊等级推导（规则见 bondFlagsFor）
+        const f = this.bondFlagsFor(b, s.id);     // 按牵绊等级推导；从者单独设置（视为满绊/非满绊）在此生效
         return {
           id: s.id,
           stage: b.stage,
@@ -8034,7 +8142,7 @@ const App = {
           <select v-model="boxFilter.maxBond"><option value="all">牵绊筛选：全部</option><option value="max">满绊</option><option value="notMax">未满绊</option></select>
           <button class="secondary" @click="openBatchModal">批量设置加成</button>
           <button class="secondary" @click="resetBox">恢复Box默认</button>
-          <button class="secondary" @click="triggerCaptureImport">导入抓包数据</button>
+          <button class="secondary" @click="promptCaptureImport">导入抓包数据</button>
         </div>
         <input ref="captureInput" type="file" accept=".php,.txt,.json,application/json" style="display:none" @change="onCaptureFile" />
         <div class="box-grid">
@@ -8059,6 +8167,31 @@ const App = {
 
             <div v-if="cellState('owned', s.id)" class="box-maxbond" :class="{ active: box[s.id].maxBond && box[s.id].switch1, full: box[s.id].maxBond && !box[s.id].switch1 }" @click.stop="toggleMaxBond(s.id)" :title="box[s.id].maxBond ? (bondAtCap(box[s.id]) ? (box[s.id].switch1 ? '满绊 · 已到上限 · 参与25%全队加成' : '满绊 · 已到上限 · 未启用25%加成') : 'Lv15+ · 未到上限，牵绊仍可累积 · 参与25%全队加成') : '满绊标记'">{{ box[s.id].maxBond ? (bondAtCap(box[s.id]) ? '满绊' : 'Lv15+') : '绊' }}</div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 恢复Box默认 / 导入抓包数据 前的确认框（是否同时恢复从者单独设置，默认不勾） -->
+    <div v-if="boxResetPrompt.visible" class="modal-mask" @click.self="cancelBoxResetPrompt">
+      <div class="modal-panel small">
+        <div class="overlay-head">
+          <h2>{{ boxResetPrompt.kind === 'capture' ? '导入抓包数据' : '恢复 Box 默认' }}</h2>
+          <button class="secondary" @click="cancelBoxResetPrompt">✕</button>
+        </div>
+        <div v-if="boxResetPrompt.kind === 'capture'" class="text-muted" style="margin-bottom:8px">
+          导入抓包数据会用文件里的内容重写当前账号的 Box（持有、等级、满绊标记、个人/光环加成等）。
+        </div>
+        <div v-else class="text-muted" style="margin-bottom:8px">
+          恢复默认将清空所有 Box 勾选、等级、满绊标记、灵基阶段、个人加成设置。
+        </div>
+        <label style="display:flex;gap:6px;align-items:flex-start;margin:10px 0 4px">
+          <input type="checkbox" v-model="boxResetPrompt.includeOverrides" style="margin-top:3px" />
+          <span>同时恢复从者单独设置（头像阶段、满绊判定）</span>
+        </label>
+        <div class="text-muted">不勾选时保留这些单独设置（默认不勾）。全局设置不受影响。</div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+          <button class="secondary" @click="cancelBoxResetPrompt">取消</button>
+          <button class="primary" @click="confirmBoxResetPrompt">{{ boxResetPrompt.kind === 'capture' ? '选择文件' : '恢复默认' }}</button>
         </div>
       </div>
     </div>
@@ -8673,6 +8806,15 @@ const App = {
           <div v-if="bondFlagsAuto(servantDetail.servantId)" class="text-muted" style="margin:4px 0 2px"
                title="Lv ≥ 15 ⇒ 给全队 25%；未达上限 ⇒ 自身照常计收益。想手勾请把等级填 0">
             按等级自动判定（Lv {{ box[servantDetail.servantId].bondRank }}/{{ box[servantDetail.servantId].bondMaxRank }}）
+          </div>
+          <div class="field">
+            <label>满绊判定</label>
+            <select :value="bondStateOverride(servantDetail.servantId)" @change="setBondStateOverride(servantDetail.servantId, $event.target.value)">
+              <option value="">自动跟随等级和全局设置</option>
+              <option value="max">视为满绊</option>
+              <option value="notMax">视为非满绊</option>
+            </select>
+            <div class="text-muted" style="margin-top:2px">视为满绊：自身收益记 0；视为非满绊：自身照常计收益；Lv.15 以上给全队的 25% 仍按等级算。只影响计算，不改等级和 Box 里的标记。</div>
           </div>
           <label style="display:flex;gap:6px;margin:6px 0"><input type="checkbox" :checked="box[servantDetail.servantId].maxBond" :disabled="bondFlagsAuto(servantDetail.servantId)" @change="toggleMaxBond(servantDetail.servantId)" /> 满绊标记（达到当前牵绊上限）</label>
           <label style="display:flex;gap:6px;margin:6px 0"><input type="checkbox" :checked="box[servantDetail.servantId].switch1" :disabled="bondFlagsAuto(servantDetail.servantId) || !box[servantDetail.servantId].maxBond" @change="toggleSwitch1(servantDetail.servantId)" /> 全队25%加成（Lv 15 及以上）</label>
