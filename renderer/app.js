@@ -8185,7 +8185,7 @@ const App = {
           恢复默认将清空所有 Box 勾选、等级、满绊标记、灵基阶段、个人加成设置。
         </div>
         <label style="display:flex;gap:6px;align-items:flex-start;margin:10px 0 4px">
-          <input type="checkbox" v-model="boxResetPrompt.includeOverrides" style="margin-top:3px" />
+          <input type="checkbox" v-model="boxResetPrompt.includeOverrides" />
           <span>同时恢复从者单独设置（头像阶段、满绊判定）</span>
         </label>
         <div class="text-muted">不勾选时保留这些单独设置（默认不勾）。全局设置不受影响。</div>
@@ -8293,7 +8293,7 @@ const App = {
               </div>
               <div class="field">
                 <label>
-                  <input type="checkbox" v-model="customDraft.repeatable" style="width:auto;margin-right:6px" />
+                  <input type="checkbox" v-model="customDraft.repeatable" style="margin-right:6px" />
                   可以重复布置（同一张自定义礼装可放多个格子）
                 </label>
               </div>

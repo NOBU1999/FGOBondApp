@@ -2380,3 +2380,56 @@ label.team-config-check {
   .class-filter-grid { grid-template-columns: repeat(5, 44px); gap: 4px; }
   .class-filter-icon { width: 44px; height: 44px; }
 }
+
+/* ===== 所有勾选项统一为左右滑钮（2026-12-31） ===== */
+input[type="checkbox"],
+.super-switch input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.18s ease;
+}
+input[type="checkbox"]::after,
+.super-switch input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
+}
+input[type="checkbox"]:checked,
+.super-switch input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+input[type="checkbox"]:checked::after,
+.super-switch input[type="checkbox"]:checked::after {
+  transform: translateX(18px);
+}
+input[type="checkbox"]:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* 旧的 .field .team-config-check input 规则带 width:auto（优先级更高），这里给它同样的滑钮宽度 */
+.field .team-config-check input[type="checkbox"] {
+  width: 40px;
+}
