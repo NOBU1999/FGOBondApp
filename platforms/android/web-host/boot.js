@@ -75,51 +75,104 @@
   // -------------------------------------------------------------------------
   // 计算引擎：TypeScript Worker（与桌面同一份代码）—— **没有回退**
   //   · Worker 的 sql.js / wasm 从随包 `vendor/sqljs/` 取，库字节由主线程 `db.export()` 交过去
-  //   · 初始化失败就**如实报错**并拒绝计算（没有别的引擎可退：
-  //     v0.3.1 起仓库里已经没有 Python 引擎，调不到的兜底只会把病因盖成"请重新安装"）
+  //   · Worker 当「一次性」用：初始化失败、计算报错或被强制停止后直接 terminate 丢弃，
+  //     下一次计算重新建一个（以前初始化失败会把 tsEngineFailure 焊死，整个会话都不能再算）。
+  //     注意：这只是线程级隔离——Worker 和界面仍在同一个 WebView 渲染进程里。
   // -------------------------------------------------------------------------
   const TS_ENGINE_ENTRY = "./platforms/android/web-host/engine-worker.js";
+  const TS_ENGINE_READY_TIMEOUT_MS = 15000; // 首次加载 sql.js + 引擎；真机慢，别设太紧
+  const TS_CANCEL_GRACE_MS = 10000; // 点「停止」后等引擎体面收尾的时限；超时强制终止 Worker
   let tsEngineWorker = null;
   let tsEngineReady = null; // Promise：Worker 报 ready 之后 resolve
-  let tsEngineFailure = null; // 初始化失败的原因（一旦失败就不再尝试）
-  let tsPending = null; // { resolve, reject }：同一时刻只允许一个计算
+  let tsPending = null; // { resolve, reject, onDone }：同一时刻只允许一个计算
   let tsQueue = Promise.resolve();
+  let tsCancelTimer = null;
 
-  /** 建 Worker 并等它把 sql.js + 引擎都加载完（失败只 reject，不重试） */
-  function ensureTsEngine() {
-    if (tsEngineReady) return tsEngineReady;
-    tsEngineReady = new Promise((resolve, reject) => {
-      let settled = false;
-      const settleOk = () => {
-        if (settled) return;
-        settled = true;
-        resolve(true);
-      };
-      const settleFail = (err) => {
-        if (settled) return;
-        settled = true;
-        reject(err instanceof Error ? err : new Error(String(err)));
-      };
-      let worker;
+  function tsErrText(err) {
+    return (err && err.message) || String(err);
+  }
+
+  /** 丢弃当前 Worker（终止线程）；旧 Worker 之后的消息一概不再处理 */
+  function dropTsEngine() {
+    const worker = tsEngineWorker;
+    tsEngineWorker = null;
+    tsEngineReady = null;
+    if (tsCancelTimer) {
+      clearTimeout(tsCancelTimer);
+      tsCancelTimer = null;
+    }
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
       try {
-        worker = new Worker(TS_ENGINE_ENTRY);
-      } catch (err) {
-        settleFail(err);
-        return;
+        worker.terminate();
+      } catch (_) {
+        /* 已经死了就无所谓 */
       }
-      tsEngineWorker = worker;
+    }
+  }
+
+  /** 当前 Worker 出事了：丢弃它并让等待中的计算立刻失败；下次计算会重新建一个 */
+  function failTsEngine(worker, err) {
+    if (!worker || worker !== tsEngineWorker) return;
+    dropTsEngine();
+    settlePending(err instanceof Error ? err : new Error(tsErrText(err)));
+  }
+
+  /** 建 Worker 并等它把 sql.js + 引擎都加载完；失败就丢弃并 reject（下次调用会重试） */
+  function ensureTsEngine() {
+    if (tsEngineWorker && tsEngineReady) return tsEngineReady;
+    let worker;
+    try {
+      worker = new Worker(TS_ENGINE_ENTRY);
+    } catch (err) {
+      const e = new Error(tsErrText(err));
+      e.tsInit = true;
+      return Promise.reject(e);
+    }
+    tsEngineWorker = worker;
+    tsEngineReady = new Promise((resolve, reject) => {
+      let ready = false;
+      let timer = null;
+      const fail = (err) => {
+        const e = err instanceof Error ? err : new Error(String(err));
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (ready) {
+          failTsEngine(worker, e);
+          return;
+        }
+        // 还没就绪：丢弃这个 Worker，下一次 ensureTsEngine 重新建
+        if (worker === tsEngineWorker) dropTsEngine();
+        else {
+          try {
+            worker.terminate();
+          } catch (_) {
+            /* ignore */
+          }
+        }
+        e.tsInit = true;
+        reject(e);
+      };
       worker.onerror = (event) => {
         const message = (event && event.message) || "TS 引擎 Worker 出错";
         pushDiag("error", "TS 引擎 Worker 出错：" + message);
-        settleFail(new Error(message));
-        settlePending(new Error(message));
+        fail(new Error(message));
       };
       worker.onmessage = (event) => {
+        if (worker !== tsEngineWorker) return; // 已丢弃的旧 Worker
         const msg = event && event.data;
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          ready = true;
           pushDiag("info", "TS 引擎 Worker 已就绪");
-          settleOk();
+          resolve(true);
           return;
         }
         if (msg.type === "progress") {
@@ -133,51 +186,65 @@
         }
         if (msg.type === "error") {
           const err = new Error(msg.message || "计算失败");
-          if (!settled) settleFail(err);
-          settlePending(err);
+          if (!ready) fail(err);
+          else failTsEngine(worker, err); // 这次计算失败后 Worker 不再复用
         }
       };
-      // 15 秒还没 ready 就当不可用（真机上几千毫秒都可能，别设太紧）
-      setTimeout(() => settleFail(new Error("TS 引擎 Worker 启动超时")), 15000);
+      // 15 秒还没 ready 就当不可用（真机上几千毫秒都可能，别设太紧）；下次点计算会重建
+      timer = setTimeout(() => fail(new Error("TS 引擎 Worker 启动超时")), TS_ENGINE_READY_TIMEOUT_MS);
     });
+    tsEngineReady.catch(() => {}); // 没人 await 时不要变成 unhandledrejection
     return tsEngineReady;
   }
 
   function settlePending(err, payload) {
     const pending = tsPending;
     tsPending = null;
+    if (tsCancelTimer) {
+      clearTimeout(tsCancelTimer);
+      tsCancelTimer = null;
+    }
     if (!pending) return;
+    pending.done = true;
     if (err) pending.reject(err);
     else pending.resolve(payload);
+    for (const cb of pending.onDone) {
+      try {
+        cb();
+      } catch (_) {
+        /* 通知失败不影响结果 */
+      }
+    }
   }
 
-  /** 一次计算：库字节交过去，进度走 emitProgress，结果原样返回（与桌面同结构） */
-  async function tsCalculate(payload) {
-    await ensureTsEngine();
+  /** 一次计算：库字节交过去，进度走 emitProgress，结果原样返回（与桌面同结构）。
+   *  排队轮到自己时才确保 Worker 可用：前一个计算把 Worker 弄坏了，这里会重新建一个。 */
+  function tsCalculate(payload) {
     // 串行化：界面会连着调（主结果 + 各个种子预设），Worker 侧一次只算一个
-    const run = tsQueue.then(
-      () =>
-        new Promise((resolve, reject) => {
-          // 引擎只读静态数据：直接给随包 game.db 的一份副本（不再把 15MB 的整库导出来）
-          const gameBytes = window.__fgoGameBytes;
-          if (!gameBytes) {
-            reject(new Error("静态数据还没就绪"));
-            return;
-          }
-          const bytes = new Uint8Array(gameBytes.length);
-          bytes.set(gameBytes);
-          tsPending = { resolve, reject };
-          try {
-            tsEngineWorker.postMessage(
-              { type: "calc", dbBytes: bytes.buffer, request: payload },
-              [bytes.buffer],
-            );
-          } catch (err) {
-            tsPending = null;
-            reject(err);
-          }
-        }),
-    );
+    const run = tsQueue.then(async () => {
+      await ensureTsEngine();
+      return await new Promise((resolve, reject) => {
+        // 引擎只读静态数据：直接给随包 game.db 的一份副本（不再把 15MB 的整库导出来）
+        const gameBytes = window.__fgoGameBytes;
+        if (!gameBytes) {
+          reject(new Error("静态数据还没就绪"));
+          return;
+        }
+        const bytes = new Uint8Array(gameBytes.length);
+        bytes.set(gameBytes);
+        tsPending = { resolve, reject, onDone: [], done: false };
+        try {
+          tsEngineWorker.postMessage(
+            { type: "calc", dbBytes: bytes.buffer, request: payload },
+            [bytes.buffer],
+          );
+        } catch (err) {
+          tsPending = null;
+          dropTsEngine(); // 发不出去也不复用这个 Worker
+          reject(err);
+        }
+      });
+    });
     tsQueue = run.then(
       () => undefined,
       () => undefined,
@@ -185,15 +252,25 @@
     return run;
   }
 
-  /** 取消：TS Worker 走"置标志"（引擎让步时读到） */
+  /** 取消：TS Worker 走"置标志"（引擎让步时读到）；超过宽限期还没收尾就强制终止 Worker */
   function cancelTsEngine() {
-    if (!tsEngineWorker || !tsPending) return false;
+    const worker = tsEngineWorker;
+    const pending = tsPending;
+    if (!worker || !pending) return false;
     try {
-      tsEngineWorker.postMessage({ type: "cancel" });
+      worker.postMessage({ type: "cancel" });
+    } catch (err) {
+      failTsEngine(worker, new Error("无法通知计算线程停止：" + tsErrText(err)));
       return true;
-    } catch (_) {
-      return false;
     }
+    if (tsCancelTimer) clearTimeout(tsCancelTimer);
+    tsCancelTimer = setTimeout(() => {
+      tsCancelTimer = null;
+      if (tsPending !== pending) return; // 已经正常收尾
+      pushDiag("warn", `已请求停止，但 ${TS_CANCEL_GRACE_MS / 1000} 秒内计算未收尾，强制终止计算线程`);
+      failTsEngine(worker, new Error("计算已停止（长时间没有响应，已强制终止计算线程）。可重新点「开始计算」。"));
+    }, TS_CANCEL_GRACE_MS);
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -347,9 +424,19 @@
   // 平台能力：安卓版暂不支持的部分给出明确提示（而不是静默失败）
   api.calculate = makeDeferred("calculate");
   api.cancelEngine = () => {
-    // TS 引擎：置标志，引擎在搜索循环里让步时读到 ⇒ 超级模式体面收尾、普通模式抛「已取消」
-    if (cancelTsEngine()) return Promise.resolve({ ok: true, graceful: true });
-    return Promise.resolve({ ok: true });
+    // TS 引擎：置标志，引擎在搜索循环里让步时读到 ⇒ 超级模式体面收尾、普通模式抛「已取消」；
+    // 10 秒还没收尾（或者引擎卡死读不到标志）就由 cancelTsEngine 里的定时器强制终止 Worker。
+    // 等本次计算真正结束再 resolve：界面在算完停止前一直保持「正在终止计算…」，也不会紧接着再点计算。
+    const pending = tsPending;
+    if (!cancelTsEngine()) return Promise.resolve({ ok: true });
+    if (!pending) return Promise.resolve({ ok: true, graceful: true });
+    return new Promise((resolve) => {
+      if (pending.done) {
+        resolve({ ok: true, graceful: true });
+        return;
+      }
+      pending.onDone.push(() => resolve({ ok: true, graceful: true }));
+    });
   };
   // 安卓「更新数据」：下载项目云端预建好的静态数据包（见下方「游戏数据更新」）。
   api.checkDataUpdate = () => androidCheckDataUpdate();
@@ -1893,19 +1980,9 @@
 
     pushDiag("info", "计算引擎：TypeScript Worker");
 
-    // 引擎：只有 TS Worker 一条路（与桌面同一份代码）。初始化失败就抛真实原因，不兜底。
+    // 引擎：只有 TS Worker 一条路（与桌面同一份代码），没有回退。
+    // Worker 用坏了（启动失败 / 报错 / 被强制终止）会在下一次 tsCalculate 里重建，不再整场会话作废。
     bridge.calculate = async (payload) => {
-      if (!tsEngineFailure) {
-        try {
-          await ensureTsEngine();
-        } catch (err) {
-          tsEngineFailure = (err && err.message) || String(err);
-          pushDiag("error", `计算引擎初始化失败：${tsEngineFailure}`);
-        }
-      }
-      if (tsEngineFailure) {
-        throw new Error(`计算引擎不可用（${tsEngineFailure}）。请升级到新版，或卸载后重新安装安装包。`);
-      }
       emitProgress("正在计算...");
       lastCalcDiagProgressAt = 0;
       const calcStartedAt = Date.now();
@@ -1916,8 +1993,12 @@
         pushDiag("info", `计算结束：status=${(result && result.status) || "success"} elapsed=${result && result._elapsed != null ? result._elapsed : "?"}s processed=${result && result._processed != null ? result._processed : "?"} rows=${((result && result.top20) || []).length} 总耗时=${((Date.now() - calcStartedAt) / 1000).toFixed(1)}s`);
         return result;
       } catch (err) {
-        pushDiag("error", `引擎计算失败（${((Date.now() - calcStartedAt) / 1000).toFixed(1)}s）：${(err && err.message) || err}`);
-        throw err;
+        const message = (err && err.message) || String(err);
+        pushDiag("error", `引擎计算失败（${((Date.now() - calcStartedAt) / 1000).toFixed(1)}s）：${message}`);
+        if (err && err.tsInit) {
+          throw new Error(`计算引擎启动失败（${message}）。已重置，可再点一次「开始计算」重试。`);
+        }
+        throw err instanceof Error ? err : new Error(message);
       }
     };
 

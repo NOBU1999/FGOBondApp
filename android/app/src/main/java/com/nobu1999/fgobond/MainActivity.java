@@ -1,11 +1,17 @@
 package com.nobu1999.fgobond;
 
 import android.os.Bundle;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -26,6 +32,37 @@ public class MainActivity extends BridgeActivity {
             // 第三层（兜底）：直接吃掉长按。
             // 代价：输入框里「长按选中文字 / 粘贴」也会一起失效，所以先别开。
             // webView.setOnLongClickListener(v -> true);
+        }
+
+        // WebView 渲染进程被系统终止（最常见是计算占用内存过多）时，Capacitor 默认返回 false，
+        // 系统会连 App 一起结束。返回 true 表示自己处理：丢掉坏掉的 WebView 并重建界面；
+        // 存档/设置都在 localStorage 与数据文件里，不受影响。
+        // 注意：计算 Worker 和界面在同一个渲染进程里，这一步只能把「闪退」变成「自动重新载入」，
+        // 保不住当时那次计算。
+        if (getBridge() != null) {
+            getBridge().addWebViewListener(new WebViewListener() {
+                @Override
+                public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+                    boolean crashed = detail != null && detail.didCrash();
+                    Log.w("FGOBond", "WebView 渲染进程终止 didCrash=" + crashed + "，重建界面");
+                    try {
+                        ViewParent parent = webView.getParent();
+                        if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(webView);
+                        webView.destroy();
+                    } catch (Throwable t) {
+                        Log.w("FGOBond", "清理旧 WebView 失败：" + t);
+                    }
+                    Toast.makeText(
+                        MainActivity.this,
+                        crashed
+                            ? "页面异常，已重新载入界面（存档与设置不受影响）"
+                            : "页面被系统回收（多为内存不足），已重新载入界面（存档与设置不受影响）",
+                        Toast.LENGTH_LONG
+                    ).show();
+                    recreate();
+                    return true;
+                }
+            });
         }
 
         // 系统返回键 / 手势：先交给页面试着关闭当前弹层；页面没有可关的（返回 false）才退出应用。
