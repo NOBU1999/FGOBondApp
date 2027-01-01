@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "kind": "fgo-bond-game-data",
+  "region": "JP",
+  "revision": "8362242ac52fc6cedf68c340b22501d22a607ab142cc45c38d6cdd9edc45b93a",
+  "generatedAt": "2027-01-01T18:50:24.170Z",
+  "files": {
+    "gameDb": {
+      "name": "game.db",
+      "bytes": 10629120,
+      "sha256": "39f1e53e2f234dd44a9ad4926de4acca75f4b6626b0338f612c3c9559730979d"
+    },
+    "eventBondBonus": {
+      "name": "event_bond_bonus.json",
+      "bytes": 123579,
+      "sha256": "8e29def3bf6ff01b997f75a53f12758aaf3fd8c5134d560bfec42fbfa7d375bc"
+    }
+  }
+}
